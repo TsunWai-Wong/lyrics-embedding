@@ -1,11 +1,44 @@
 """Train the embedding model on the in-batch and graded losses."""
 
+import argparse
+import csv
+import math
+from pathlib import Path
+
 import torch
 import torch.nn.functional as F
+from sentence_transformers import SentenceTransformer
+from sentence_transformers.util import batch_to_device
 from torch import Tensor
 
-from lyrics_embedding.config import PairsSettings
-from lyrics_embedding.data import PairGroup
+from lyrics_embedding.config import (
+    ModelSettings,
+    PairsSettings,
+    Settings,
+    TrainSettings,
+    load_settings,
+)
+from lyrics_embedding.data import (
+    Example,
+    PairGroup,
+    Song,
+    load_examples,
+    load_pairs,
+    load_songs,
+)
+from lyrics_embedding.model import (
+    add_lora,
+    empty_cache,
+    enable_checkpointing,
+    load_lora,
+    load_model,
+    merge_lora,
+    save_lora,
+    save_model,
+)
+
+type Step = tuple[list[Example], list[PairGroup]]
+type LogRow = tuple[int, float, float | None]
 
 
 def compute_loss(similarities: Tensor, targets: Tensor, temperature: float) -> Tensor:
@@ -22,16 +55,21 @@ def compute_loss(similarities: Tensor, targets: Tensor, temperature: float) -> T
     return F.cross_entropy(similarities / temperature, targets)
 
 
-def build_inbatch_targets(size: int) -> Tensor:
+def build_inbatch_targets(song_ids: list[int]) -> Tensor:
     """Return targets that put 100% on each request's own song.
 
+    A song is in the batch twice when its request and a variant of it land
+    together. Both copies are right, so the target is split between them.
+
     Args:
-        size: The number of requests in the batch.
+        song_ids: The song of each request in the batch, in batch order.
 
     Returns:
-        A `size` × `size` table with ones on the diagonal.
+        One row per request and one column per song, each row summing to 1.
     """
-    return torch.eye(size)
+    ids = torch.tensor(song_ids)
+    matches = (ids[:, None] == ids[None, :]).float()
+    return matches / matches.sum(dim=1, keepdim=True)
 
 
 def build_graded_targets(groups: list[PairGroup], pairs: PairsSettings) -> Tensor:
@@ -79,3 +117,212 @@ def combine_losses(inbatch: Tensor, graded: Tensor, weight: float) -> Tensor:
         The total loss.
     """
     return inbatch + weight * graded
+
+
+def split_anchors(groups: list[PairGroup], num_steps: int) -> list[list[PairGroup]]:
+    """Split the anchors evenly across an epoch's steps.
+
+    Step sizes differ by at most one. When there are fewer anchors than
+    steps, some steps get none.
+
+    Args:
+        groups: The anchors, in the order to use them.
+        num_steps: The number of steps in the epoch.
+
+    Returns:
+        One list of anchors per step.
+    """
+    size = len(groups)
+    return [
+        groups[i * size // num_steps : (i + 1) * size // num_steps]
+        for i in range(num_steps)
+    ]
+
+
+def train_model(settings: Settings) -> Path:
+    """Train LoRA, and save the checkpoint with the lowest validation loss merged.
+
+    A checkpoint is saved every `train.checkpoint_every_steps` steps and after
+    the last step, in `OUTPUT_DIR/<name>/`.
+
+    Args:
+        settings: The run's settings. `lora`, `train` and `pairs` must be set.
+
+    Returns:
+        The merged model's folder.
+    """
+    if settings.lora is None or settings.train is None or settings.pairs is None:
+        raise ValueError(f"{settings.name} has no lora, train or pairs settings.")
+    train, pairs = settings.train, settings.pairs
+    songs = load_songs(settings)
+    examples = load_examples(settings, "training")
+    groups = load_pairs(settings, "training")
+    val_steps = _make_steps(
+        load_examples(settings, "validation"),
+        load_pairs(settings, "validation"),
+        train.batch_size,
+    )
+
+    torch.manual_seed(train.seed)
+    model = load_model(settings)
+    max_seq_length = model.max_seq_length
+    enable_checkpointing(model)
+    add_lora(model, settings.lora)
+    optimizer = torch.optim.AdamW(
+        [weight for weight in model.parameters() if weight.requires_grad], lr=train.lr
+    )
+    model.train()
+
+    run_dir = settings.output_dir / settings.name
+    log_path = settings.results_dir / settings.name / "train_log.csv"
+    last_step = train.epochs * math.ceil(len(examples) / train.batch_size)
+    log: list[LogRow] = []
+    best_step, best_loss = 0, math.inf
+    for _ in range(train.epochs):
+        steps = _make_steps(_shuffle(examples), _shuffle(groups), train.batch_size)
+        for batch, anchors in steps:
+            loss = _compute_step_loss(
+                model, batch, anchors, songs, settings.model, train, pairs
+            )
+            loss.backward()
+            optimizer.step()
+            optimizer.zero_grad()
+            empty_cache(model)
+            step = len(log) + 1
+            val_loss = None
+            if step % train.checkpoint_every_steps == 0 or step == last_step:
+                save_lora(model, run_dir / f"checkpoint-{step}")
+                val_loss = _compute_val_loss(
+                    model, val_steps, songs, settings.model, train, pairs
+                )
+                if val_loss < best_loss:
+                    best_step, best_loss = step, val_loss
+            log.append((step, loss.item(), val_loss))
+            _write_log(log_path, log)
+            print(f"step {step}/{last_step}: train {loss.item():.4f}, val {val_loss}")
+
+    print(f"Merging checkpoint-{best_step}, validation loss {best_loss:.4f}")
+    load_lora(model, run_dir / f"checkpoint-{best_step}")
+    merge_lora(model)
+    # Encoding changed the length limit, and the saved tokenizer would keep it.
+    model.max_seq_length = max_seq_length
+    save_model(model, run_dir / "merged")
+    return run_dir / "merged"
+
+
+def main() -> None:
+    """Train a run's model and save it merged."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, required=True)
+    args = parser.parse_args()
+    path = train_model(load_settings(args.config))
+    print(f"Wrote {path}")
+
+
+def _shuffle[T](items: list[T]) -> list[T]:
+    """Return the items in a random order from torch's seeded generator."""
+    return [items[i] for i in torch.randperm(len(items)).tolist()]
+
+
+def _make_steps(
+    examples: list[Example], groups: list[PairGroup], batch_size: int
+) -> list[Step]:
+    """Cut the requests into batches and split the anchors across them."""
+    batches = [
+        examples[start : start + batch_size]
+        for start in range(0, len(examples), batch_size)
+    ]
+    return list(zip(batches, split_anchors(groups, len(batches)), strict=True))
+
+
+def _compute_step_loss(
+    model: SentenceTransformer,
+    batch: list[Example],
+    anchors: list[PairGroup],
+    songs: dict[int, Song],
+    settings: ModelSettings,
+    train: TrainSettings,
+    pairs: PairsSettings,
+) -> Tensor:
+    """Return `in-batch + pairs.weight × graded` for one step.
+
+    The graded loss is skipped when the step has no anchors or `pairs.weight` is 0.
+    Each anchor is compared only with its own candidates.
+    """
+    song_ids = [example.song_id for example in batch]
+    requests = _encode(
+        model, [example.request for example in batch], settings.query_max_length
+    )
+    answers = _encode_songs(
+        model, [songs[i] for i in song_ids], settings.document_max_length
+    )
+    targets = build_inbatch_targets(song_ids).to(requests.device)
+    loss = compute_loss(requests @ answers.T, targets, train.temperature)
+    if not anchors or pairs.weight == 0:
+        return loss
+
+    group_songs = [
+        songs[song_id]
+        for group in anchors
+        for song_id in [group.anchor, *(c.song_id for c in group.candidates)]
+    ]
+    vectors = _encode_songs(model, group_songs, settings.document_max_length)
+    vectors = vectors.view(len(anchors), -1, vectors.shape[1])
+    similarities = (vectors[:, :1] * vectors[:, 1:]).sum(dim=2)
+    targets = build_graded_targets(anchors, pairs).to(similarities.device)
+    graded = compute_loss(similarities, targets, train.temperature)
+    return combine_losses(loss, graded, pairs.weight)
+
+
+def _compute_val_loss(
+    model: SentenceTransformer,
+    steps: list[Step],
+    songs: dict[int, Song],
+    settings: ModelSettings,
+    train: TrainSettings,
+    pairs: PairsSettings,
+) -> float:
+    """Return the mean step loss over the validation split, without gradients."""
+    model.eval()
+    losses = []
+    with torch.no_grad():
+        for batch, anchors in steps:
+            losses.append(
+                _compute_step_loss(
+                    model, batch, anchors, songs, settings, train, pairs
+                ).item()
+            )
+            empty_cache(model)
+    model.train()
+    return sum(losses) / len(losses)
+
+
+def _encode(model: SentenceTransformer, texts: list[str], max_length: int) -> Tensor:
+    """Encode texts into unit-length fp32 vectors, keeping gradients."""
+    model.max_seq_length = max_length
+    features = batch_to_device(model.preprocess(texts), model.device)
+    return model(features)["sentence_embedding"].float()
+
+
+def _encode_songs(
+    model: SentenceTransformer, songs: list[Song], max_length: int
+) -> Tensor:
+    """Encode each song as the sum of its text vectors, normalized, keeping gradients."""
+    vectors = _encode(
+        model, [text for song in songs for text in song.texts], max_length
+    )
+    summed = vectors.view(len(songs), -1, vectors.shape[1]).sum(dim=1)
+    return F.normalize(summed, dim=1)
+
+
+def _write_log(path: Path, rows: list[LogRow]) -> None:
+    """Write each step's training loss, and validation loss where there is one, as CSV."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="") as file:
+        writer = csv.writer(file)
+        writer.writerow(["step", "train_loss", "val_loss"])
+        writer.writerows(rows)
+
+
+if __name__ == "__main__":
+    main()

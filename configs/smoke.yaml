@@ -2,14 +2,14 @@ name: smoke
 data:
   document_text: lyric
   use_variants: true
-  max_examples: 32
+  max_examples: 4
 model:
   base: google/embeddinggemma-2
   query_prefix: "task: search result | query: "
   document_prefix: "title: none | text: "
   query_max_length: 48
-  document_max_length: 128
-  dtype: float32
+  document_max_length: 64
+  dtype: bfloat16
 lora:
   r: 4
   alpha: 8
@@ -17,10 +17,11 @@ lora:
   modules: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
 train:
   epochs: 1
-  batch_size: 8
+  batch_size: 2
   lr: 2.0e-4
   temperature: 0.05
   checkpoint_every_steps: 2
+  seed: 0
 pairs:
   weight: 0.5
   target_temperature: 0.15

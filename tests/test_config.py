@@ -40,7 +40,7 @@ def test_load_smoke(configs_dir: Path, env_path: Path) -> None:
     """smoke.yaml loads and caps the examples."""
     settings = load_settings(configs_dir / "smoke.yaml", env_path)
     assert settings.name == "smoke"
-    assert settings.data.max_examples == 32
+    assert settings.data.max_examples == 4
     assert settings.data_dir == Path("data")
     assert settings.hf_token is None
 

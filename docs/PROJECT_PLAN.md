@@ -107,7 +107,7 @@ GitHub ──git clone──► Kaggle run (T4 GPU) ◄── data/ as a private
 
 There is one YAML file per experiment. Every tunable value lives here, and the code never hard-codes them: the song text to use, the model name, the text prefixes, the maximum text lengths, the LoRA rank and layers, the learning rate, the batch size, the loss temperatures and weights, and the k values.
 
-- **smoke.yaml**: the real model, 32 examples, one epoch and short text limits. It runs on your Mac (CPU or MPS) and catches bugs before you spend GPU hours. Because it uses the same model as the real runs, it tests the same code.
+- **smoke.yaml**: the real model, 4 songs, one epoch, short text limits and bf16. It trains on an 8 GB Mac in about a minute and catches bugs before you spend GPU hours. Because it uses the same model as the real runs, it tests the same code.
 - **baseline.yaml**: the base model with no training. Its score is the baseline that every later run must beat.
 - **baseline_both.yaml**: the same, with `document_text: both`.
 - **exp01_lora_r16.yaml**: the first real experiment, with the in-batch loss only.
@@ -138,7 +138,8 @@ train:
   batch_size: 16
   lr: 2.0e-4
   temperature: 0.05
-  checkpoint_every_steps: 200
+  checkpoint_every_steps: 56
+  seed: 0
 pairs:
   weight: 0.0
   target_temperature: 0.15
@@ -213,7 +214,7 @@ uv run python -m lyrics_embedding.train --config configs/exp01_lora_r16.yaml
 
 Rules:
 
-- **`train.py` is a plain PyTorch loop with two loss terms,** explained in [The two losses](#the-two-losses). The `peft` library adds LoRA. It saves a checkpoint every `checkpoint_every_steps` steps, so a Kaggle run that ends early doesn't lose the work.
+- **`train.py` is a plain PyTorch loop with two loss terms,** explained in [The two losses](#the-two-losses). The `peft` library adds LoRA. It saves a checkpoint every `checkpoint_every_steps` steps and after the last step, so a Kaggle run that ends early doesn't lose the work. Set it below the run's total steps, or the last step is the only checkpoint. The checkpoint with the lowest validation loss is the one merged.
 - **Every decision uses the validation split:** choosing the checkpoint, comparing runs, and `benchmark.py`. `evaluate.py` scores the validation split unless it's given `--split test`. The test split is scored once, for the final model, at the very end.
 - **`evaluate.py` and `benchmark.py` write numbers only, never charts.**
 - **`benchmark.py` runs every variant through the same evaluation code as `evaluate.py`,** so quantization's quality loss is measured, not guessed.
@@ -225,7 +226,7 @@ One script does all the training. EmbeddingGemma is a single model: requests and
 
 Both losses work the same way. They build a table of cosine similarities, multiply it by 20 (1 / `train.temperature`), and take cross-entropy against target probabilities for each row. Only the targets differ, so one function computes both.
 
-1. **In-batch contrastive loss**, from `combined.jsonl`. Take 16 requests and their 16 songs and build a 16×16 table. Each row is a 16-way choice, and the target is 100% on the request's own song, so the loss is lowest when the true pair has the highest similarity in its row. The other 15 songs act as wrong answers. The training requests are the 582 originals plus the 300 variants.
+1. **In-batch contrastive loss**, from `combined.jsonl`. Take 16 requests and their 16 songs and build a 16×16 table. Each row is a 16-way choice, and the target is 100% on the request's own song, so the loss is lowest when the true pair has the highest similarity in its row. The other 15 songs act as wrong answers. The training requests are the 582 originals plus the 300 variants. When a request and its variant land in the same batch, their song is in the table twice. Both copies are right, so the target is split between them.
 2. **Graded loss**, from `pairs.jsonl`. This is a soft-label cross-entropy, a form of KL-divergence distillation. Each anchor song is compared with its 4 candidates, and the target is spread out instead of being 100% on one song. The three scores are combined with `pairs.score_weights`, divided by `pairs.target_temperature` (0.15) and passed through softmax: scores of 1.0 / 0.75 / 0.1 become about 84% / 16% / 0%. The model is pushed to put its own probabilities in the same shape. Both texts in a pair are songs, so this loss trains the song side directly.
 
 The total loss is `in-batch + pairs.weight × graded`. `exp01` sets `pairs.weight: 0` and trains on the in-batch loss alone, and `exp02` adds the graded loss. The validation score decides whether it helps.
@@ -393,7 +394,7 @@ Underflow is the opposite problem: tiny numbers round to 0. It matters when trai
 
 | Part | Format | Why |
 |---|---|---|
-| Smoke test on the Mac | fp32 | Simplest and works everywhere. Speed doesn't matter for 32 examples. |
+| Smoke test on the Mac | bf16 | In fp32 the model takes 3 GB, and an 8 GB Mac swaps: one training step took over a minute. In bf16 it takes 3.5 seconds. |
 | Training on the Kaggle T4 | fp32 | EmbeddingGemma breaks in fp16, and the T4 has no native bf16. On a GPU with bf16 (A100, L4, H100), bf16 would be the choice. |
 | LoRA adapter weights | fp32 | They're tiny, so a smaller format saves nothing, and fp32 keeps training stable. |
 | `evaluate.py` | fp32 | This is the reference score. Every other variant is compared against it. |

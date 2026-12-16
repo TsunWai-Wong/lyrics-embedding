@@ -6,25 +6,28 @@ from typing import Literal
 import numpy as np
 import torch
 from numpy.typing import NDArray
-from peft import LoraConfig, PeftModel, get_peft_model
+from peft import LoraConfig, PeftModel, get_peft_model, set_peft_model_state_dict
+from safetensors.torch import load_file
 from sentence_transformers import SentenceTransformer
 from sentence_transformers.base.modules.transformer import Transformer
+from transformers import PreTrainedModel
 
 from lyrics_embedding.config import LoraSettings, Settings
 
 
-def load_model(settings: Settings) -> SentenceTransformer:
-    """Load the base model in `model.dtype`, on the GPU or MPS when there is one.
+def load_model(settings: Settings, path: Path | None = None) -> SentenceTransformer:
+    """Load a model in `model.dtype`, on the GPU or MPS when there is one.
 
     Args:
         settings: The run's settings.
+        path: A saved model's folder, such as a merged model. None loads `model.base`.
 
     Returns:
         The model. It mean-pools and normalizes, and adds no prefix of its own.
     """
     token = settings.hf_token.get_secret_value() if settings.hf_token else None
     return SentenceTransformer(
-        settings.model.base,
+        str(path) if path else settings.model.base,
         model_kwargs={"dtype": getattr(torch, settings.model.dtype)},
         token=token,
     )
@@ -52,16 +55,49 @@ def add_lora(model: SentenceTransformer, lora: LoraSettings) -> None:
     transformer.model = peft_model  # type: ignore[assignment]
 
 
+def enable_checkpointing(model: SentenceTransformer) -> None:
+    """Turn on gradient checkpointing in the text model. Call it before `add_lora`.
+
+    Only the text model trains, and the audio model doesn't support checkpointing.
+
+    Args:
+        model: The model. It is changed in place.
+    """
+    text_model = _get_transformer(model).model.get_submodule("language_model")
+    if not isinstance(text_model, PreTrainedModel):
+        raise TypeError(f"Expected a text model, got {type(text_model).__name__}.")
+    # Reentrant checkpointing gives LoRA no gradients when the inputs need none.
+    text_model.activation_checkpointing_enable({"use_reentrant": False})
+
+
+def save_lora(model: SentenceTransformer, path: Path) -> None:
+    """Save only the LoRA weights, as a checkpoint.
+
+    Args:
+        model: A model that `add_lora` changed.
+        path: The folder to write.
+    """
+    _get_peft_model(model).save_pretrained(str(path))
+
+
+def load_lora(model: SentenceTransformer, path: Path) -> None:
+    """Load LoRA weights that `save_lora` wrote.
+
+    Args:
+        model: A model that `add_lora` changed. It is changed in place.
+        path: The checkpoint folder.
+    """
+    weights = load_file(path / "adapter_model.safetensors")
+    set_peft_model_state_dict(_get_peft_model(model), weights)
+
+
 def merge_lora(model: SentenceTransformer) -> None:
     """Fold the LoRA weights into the base weights and remove the LoRA layers.
 
     Args:
         model: A model that `add_lora` changed. It is changed in place.
     """
-    transformer = _get_transformer(model)
-    if not isinstance(transformer.model, PeftModel):
-        raise TypeError("The model has no LoRA to merge.")
-    transformer.model = transformer.model.merge_and_unload()
+    _get_transformer(model).model = _get_peft_model(model).merge_and_unload()
 
 
 def save_model(model: SentenceTransformer, path: Path) -> None:
@@ -79,9 +115,8 @@ def encode_texts(
 ) -> NDArray[np.float32]:
     """Encode texts into unit-length vectors.
 
-    Texts are batched by length, so little padding is wasted. On MPS the
-    cache is emptied after each batch: it keeps buffers for every new input
-    shape and otherwise runs an 8 GB Mac out of memory.
+    Texts are batched by length, so little padding is wasted. The MPS cache
+    is emptied after each batch, or it runs an 8 GB Mac out of memory.
 
     Args:
         model: The embedding model.
@@ -98,9 +133,18 @@ def encode_texts(
     for start in range(0, len(texts), batch_size):
         batch = [texts[i] for i in order[start : start + batch_size]]
         batches.append(model.encode(batch, normalize_embeddings=True))
-        if model.device.type == "mps":
-            torch.mps.empty_cache()
+        empty_cache(model)
     return np.concatenate(batches)[np.argsort(order)]
+
+
+def empty_cache(model: SentenceTransformer) -> None:
+    """Free the MPS cache. It keeps buffers for every new input shape.
+
+    Args:
+        model: The model, on any device. Only MPS has anything to free.
+    """
+    if model.device.type == "mps":
+        torch.mps.empty_cache()
 
 
 def _get_transformer(model: SentenceTransformer) -> Transformer:
@@ -111,6 +155,14 @@ def _get_transformer(model: SentenceTransformer) -> Transformer:
             f"Expected a Transformer module first, got {type(transformer).__name__}."
         )
     return transformer
+
+
+def _get_peft_model(model: SentenceTransformer) -> PeftModel:
+    """Return the LoRA-wrapped model that `add_lora` made."""
+    peft_model = _get_transformer(model).model
+    if not isinstance(peft_model, PeftModel):
+        raise TypeError("The model has no LoRA.")
+    return peft_model
 
 
 def _select_layers(num_layers: int, layers: Literal["all"] | int) -> range:

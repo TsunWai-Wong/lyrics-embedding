@@ -122,13 +122,17 @@ def score_model(
 
 
 def main() -> None:
-    """Score a run's model on a split and write its metrics file."""
+    """Score a run's model on a split and write its metrics file.
+
+    A run with `lora` scores its merged model, and any other run the base model.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--split", choices=["validation", "test"], default="validation")
     args = parser.parse_args()
     settings = load_settings(args.config)
-    metrics = score_model(load_model(settings), settings, args.split)
+    merged = settings.output_dir / settings.name / "merged" if settings.lora else None
+    metrics = score_model(load_model(settings, merged), settings, args.split)
     path = _save_metrics(settings, args.config, args.split, metrics)
     print(f"MRR {metrics.mrr:.3f}, nDCG {metrics.ndcg:.3f}. Wrote {path}")
 

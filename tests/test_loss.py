@@ -32,13 +32,19 @@ def test_graded_targets() -> None:
 
 def test_inbatch_targets() -> None:
     """Each request's target is its own song."""
-    assert torch.equal(build_inbatch_targets(3), torch.eye(3))
+    assert torch.equal(build_inbatch_targets([7, 8, 9]), torch.eye(3))
+
+
+def test_inbatch_targets_split_repeated_song() -> None:
+    """A song that is in the batch twice gets half of each of its requests' targets."""
+    targets = build_inbatch_targets([7, 8, 7])
+    assert targets.tolist() == [[0.5, 0, 0.5], [0, 1, 0], [0.5, 0, 0.5]]
 
 
 def test_loss_lowest_on_true_pair() -> None:
     """The loss is lowest when each true pair has the highest similarity in its row."""
     similarities = torch.tensor([[0.9, 0.5, 0.1], [0.1, 0.9, 0.5], [0.5, 0.1, 0.9]])
-    targets = build_inbatch_targets(3)
+    targets = build_inbatch_targets([0, 1, 2])
     losses = {
         order: compute_loss(similarities[:, list(order)], targets, 0.05).item()
         for order in permutations(range(3))

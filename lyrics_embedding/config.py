@@ -50,6 +50,7 @@ class TrainSettings(_Section):
     lr: float
     temperature: float
     checkpoint_every_steps: int
+    seed: int
 
 
 class ScoreWeights(_Section):
