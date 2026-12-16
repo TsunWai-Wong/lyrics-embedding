@@ -26,11 +26,15 @@ lyrics-embedding/
 ├── configs/
 │   ├── smoke.yaml
 │   ├── base.yaml
-│   └── exp01_lora_r16.yaml
+│   ├── exp01_lora_r16.yaml
+│   └── exp02_pairs.yaml
 │
 ├── data/
-│   ├── raw/
-│   └── processed/
+│   ├── combined.jsonl
+│   ├── pairs.jsonl
+│   ├── manifest.json
+│   ├── dataset.json
+│   └── DATASET_PROMPT.md
 │
 ├── docs/
 │   └── PROJECT_PLAN.md
@@ -98,31 +102,41 @@ GitHub ──git clone──► Kaggle run (T4 GPU) ◄── data/ as a private
 
 ### configs/
 
-There is one YAML file per experiment. Every tunable value lives here, and the code never hard-codes them: the model name, the text prefixes, the maximum text length, the LoRA rank, the learning rate, the batch size, the loss temperature and the k values.
+There is one YAML file per experiment. Every tunable value lives here, and the code never hard-codes them: the song text to use, the model name, the text prefixes, the maximum text lengths, the LoRA rank and layers, the learning rate, the batch size, the loss temperatures and weights, and the k values.
 
 - **smoke.yaml**: a tiny model and about 50 examples. It runs on your Mac (CPU or MPS) in about a minute and catches bugs before you spend GPU hours.
 - **base.yaml**: the base model with no training. Its score is the baseline that every later run must beat.
-- **exp01_lora_r16.yaml**: the first real experiment.
+- **exp01_lora_r16.yaml**: the first real experiment, with the in-batch loss only.
+- **exp02_pairs.yaml**: the same, with the graded loss from `pairs.jsonl` added.
 
 The `name` field sets the run's folders: `outputs/<name>/` and `results/<name>/`. Runs never overwrite each other.
 
 ```yaml
 name: exp01_lora_r16
+data:
+  document_text: lyric
+  use_variants: true
 model:
   base: google/embeddinggemma-2
   query_prefix: "task: search result | query: "
   document_prefix: "title: none | text: "
-  max_length: 256
+  query_max_length: 64
+  document_max_length: 1024
   dtype: float32
 lora:
   r: 16
   alpha: 32
+  layers: all
 train:
   epochs: 3
-  batch_size: 64
+  batch_size: 16
   lr: 2.0e-4
   temperature: 0.05
   checkpoint_every_steps: 200
+pairs:
+  weight: 0.0
+  target_temperature: 0.15
+  score_weights: {semantic: 1.0, emotional: 1.0, thematic: 1.0}
 eval:
   max_k: 20
 quantize:
@@ -130,18 +144,39 @@ quantize:
   vector_formats: [fp32, int8, binary]
 ```
 
-`dtype` and the two `quantize` lists are explained in [Number formats](#number-formats). The two prefixes are explained in [serving/](#serving).
+`dtype` and the two `quantize` lists are explained in [Number formats](#number-formats). The two prefixes are explained in [serving/](#serving). `train.temperature` and the `pairs` section are explained in [The two losses](#the-two-losses).
+
+- `data.document_text` picks the song text: `lyric` or `summary`.
+- `data.use_variants` adds the 300 rewritten requests to the training requests.
+- Requests and songs have separate length limits, because a request is a short line and a lyric can run to 1,340 characters. The smoke run should measure token counts with the real tokenizer before these limits are fixed.
+- `lora.layers` sets which layers get LoRA: `all`, or a number counted from the top. pop-can's earlier runs trained only the top 8 of 24.
 
 ### data/
 
 This folder is git-ignored. It is uploaded to Kaggle as a private Dataset: use `kaggle datasets create` the first time and `kaggle datasets version` after that.
 
-- **raw/**: the data as collected.
-- **processed/**: the files `data.py` writes:
-  - `train.jsonl`: `{"query", "positive"}` pairs to train on.
-  - `val.jsonl`: the same shape as `train.jsonl`. It picks the best checkpoint and shows when training starts to overfit.
-  - `test.jsonl`: `{"query", "relevant_ids"}`. This split is frozen and never trained on.
-  - `corpus.jsonl`: `{"id", "text"}` for every song the search runs over.
+The data was built in the pop-can project (`lora/dataset/`). Two files hold everything training and evaluation need. The code reads them directly, so there is no processed copy:
+
+- **combined.jsonl**: one row per song, 3,549 rows. This is the whole catalog that pop-can's app searches.
+  - `song_id`, `title`, `artist`, `summary`, `lyric`
+  - `split`: `training` (582), `validation` (460), `test` (400) or `corpus` (2,107). Corpus songs are only searched, never trained or scored on.
+  - `request`: one playlist request for the song, as a `theme`, two `mood` words and a `scenario`. `data.py` joins them into one line, such as `受咗傷都要跑完比賽 熱血 堅持 練跑前熱身`. Corpus rows have none.
+  - `variants`: 300 rewritten training requests in three styles (slang, short, sentence). Each is an extra request for the same song.
+  - `mood`, `mood2`, `topic`: label codes, for breaking scores down by mood and topic.
+- **pairs.jsonl**: 800 song pairs scored by hand, for the graded loss. 200 anchor songs have 4 candidates each (2 near, 1 middle, 1 random): 600 pairs in `training` and 200 in `validation`. Each pair has three scores from 0 to 1: `semantic`, `emotional` and `thematic`. Songs are given by `song_id`, and their text is in `combined.jsonl`.
+- **manifest.json**, **dataset.json** and **DATASET_PROMPT.md**: how pop-can built the dataset. The code doesn't read them.
+
+Where the song text came from:
+
+- `lyric`: pop-can's `curated.songs` table, as exported to `lora/data/embed/out/lyrics.json` on 2026-12-14. The test requests were written from these lyrics.
+- `summary`: pop-can's `song_summaries.json`. The pairs were scored from these summaries.
+
+What was checked:
+
+- Every song has a lyric and a summary. The shortest lyrics belong to short songs (24 characters at the least); none are missing.
+- In the 1,442 songs with requests, lyrics run from 97 to 1,340 characters, with a median of 376. Summaries are about 110.
+- No test or validation song shares its lyric with any other song. There are 83 near-duplicate pairs, such as remixes and second versions, but each is between two corpus songs or between a training song and a corpus song, so none affects a score.
+- Pairs never mix splits, and no test song is in any pair.
 
 ### docs/
 
@@ -158,20 +193,34 @@ uv run python -m lyrics_embedding.train --config configs/exp01_lora_r16.yaml
 | File | Stage | Reads | Writes |
 |---|---|---|---|
 | `config.py` | — | a YAML file + `.env` | a typed settings object |
-| `data.py` | 1 | `data/raw/` | `data/processed/` |
+| `data.py` | — | `data/combined.jsonl`, `data/pairs.jsonl` | nothing: helpers that return each split's requests, songs and pairs, with the prefixes added |
 | `model.py` | — | — | helpers: load the base model, add LoRA, merge LoRA, save |
-| `train.py` | 2 | train and val splits | checkpoints and the merged model in `outputs/<run>/`, `results/<run>/train_log.csv` |
-| `evaluate.py` | 3 | a model + test split + corpus | `results/<run>/metrics.json` (hit@k for k = 1–20, MRR, nDCG) |
-| `quantize.py` | 4 | the merged model | the three model variants (see [Number formats](#number-formats)) in `outputs/<run>/` |
-| `benchmark.py` | 5 | each variant | `results/<run>/benchmark.json` (speed, memory, size and quality per variant) |
-| `report.py` | 6 | everything in `results/` | charts in `results/figures/` |
+| `train.py` | 1 | the training split of both files, and the validation split to pick the checkpoint | checkpoints and the merged model in `outputs/<run>/`, `results/<run>/train_log.csv` |
+| `evaluate.py` | 2 | a model, the validation requests (test only in the final run) and all 3,549 songs | `results/<run>/metrics.json` (hit@k for k = 1–20, MRR, nDCG) |
+| `quantize.py` | 3 | the merged model | the three model variants (see [Number formats](#number-formats)) in `outputs/<run>/` |
+| `benchmark.py` | 4 | each variant | `results/<run>/benchmark.json` (speed, memory, size and quality per variant) |
+| `report.py` | 5 | everything in `results/` | charts in `results/figures/` |
 
 Rules:
 
-- **`train.py` is a plain PyTorch loop.** It uses an in-batch-negatives contrastive loss, and the `peft` library adds LoRA. It saves a checkpoint every `checkpoint_every_steps` steps, so a Kaggle run that ends early doesn't lose the work.
+- **`train.py` is a plain PyTorch loop with two loss terms,** explained in [The two losses](#the-two-losses). The `peft` library adds LoRA. It saves a checkpoint every `checkpoint_every_steps` steps, so a Kaggle run that ends early doesn't lose the work.
+- **Every decision uses the validation split:** choosing the checkpoint, comparing runs, and `benchmark.py`. `evaluate.py` scores the validation split unless it's given `--split test`. The test split is scored once, for the final model, at the very end.
 - **`evaluate.py` and `benchmark.py` write numbers only, never charts.**
 - **`benchmark.py` runs every variant through the same evaluation code as `evaluate.py`,** so quantization's quality loss is measured, not guessed.
 - **`benchmark.py` also checks every variant's vectors for NaN and compares them with the fp32 vectors.** This catches the overflow problem.
+
+#### The two losses
+
+One script does all the training. EmbeddingGemma is a single model: requests and songs go through the same weights, and only the prefix differs. So training the song side doesn't need a second model or a second script: gradients flow through the song encoding as well as the request encoding.
+
+Both losses work the same way. They build a table of cosine similarities, multiply it by 20 (1 / `train.temperature`), and take cross-entropy against target probabilities for each row. Only the targets differ, so one function computes both.
+
+1. **In-batch contrastive loss**, from `combined.jsonl`. Take 16 requests and their 16 songs and build a 16×16 table. Each row is a 16-way choice, and the target is 100% on the request's own song, so the loss is lowest when the true pair has the highest similarity in its row. The other 15 songs act as wrong answers. The training requests are the 582 originals plus the 300 variants.
+2. **Graded loss**, from `pairs.jsonl`. This is a soft-label cross-entropy, a form of KL-divergence distillation. Each anchor song is compared with its 4 candidates, and the target is spread out instead of being 100% on one song. The three scores are combined with `pairs.score_weights`, divided by `pairs.target_temperature` (0.15) and passed through softmax: scores of 1.0 / 0.75 / 0.1 become about 84% / 16% / 0%. The model is pushed to put its own probabilities in the same shape. Both texts in a pair are songs, so this loss trains the song side directly.
+
+The total loss is `in-batch + pairs.weight × graded`. `exp01` sets `pairs.weight: 0` and trains on the in-batch loss alone, and `exp02` adds the graded loss. The validation score decides whether it helps.
+
+Training full lyrics with gradients costs GPU memory: 16 lyrics of up to 1,024 tokens each, in fp32. Turn on gradient checkpointing, and use the smoke run to find the largest batch that fits on the T4.
 
 ### kaggle/
 
@@ -184,7 +233,7 @@ This folder runs the stages on Kaggle's free GPU from your terminal, with the Ka
 - **run_template.py**: the script Kaggle runs.
   1. It clones the repo at an exact commit.
   2. It installs uv and runs `uv sync --frozen`. This downloads Python 3.14 and the exact packages in `uv.lock`, instead of using the ones Kaggle preinstalls, so the run matches your Mac.
-  3. It runs train → evaluate → quantize → benchmark for one config.
+  3. It runs train → evaluate → quantize → benchmark for one config, scoring the validation split.
   4. It writes into `/kaggle/working/`, using the same `outputs/` and `results/` layout as the repo.
 - **push.sh `<run>`**: writes the config name and the current git commit into `run_template.py`, saves the result as `kaggle/build/run.py`, and pushes it. A pushed script can't take command-line arguments, which is why this step exists. Commit and push to GitHub first.
 - **pull.sh `<run>`**: downloads the finished run's files back into `outputs/` and `results/`.
@@ -267,7 +316,7 @@ This folder is git-ignored and holds the big files: checkpoints, the merged mode
 
 This folder is committed. It holds small files only, which makes it the history of every experiment.
 
-- `results/<run>/metrics.json`: the config, the git commit and the quality metrics.
+- `results/<run>/metrics.json`: the config, the git commit, the split that was scored and the quality metrics.
 - `results/<run>/benchmark.json`: speed, memory, size and quality for each variant.
 - `results/<run>/train_log.csv`: training and validation loss per step.
 - `results/<run>/serving.json`: latency and requests per second for each concurrency level.
@@ -402,8 +451,9 @@ Four charts worth having:
 
 ## Build order
 
-1. **`data.py` + `evaluate.py`.** Score `base.yaml`. That score is the baseline. Freeze the test split.
-2. **`train.py`.** Get `smoke.yaml` running on the Mac, then run `exp01_lora_r16.yaml` on Kaggle.
+1. **`data.py` + `evaluate.py`.** Score `base.yaml` on the validation split. That score is the baseline.
+2. **`train.py`.** Get `smoke.yaml` running on the Mac, then run `exp01_lora_r16.yaml` and `exp02_pairs.yaml` on Kaggle.
 3. **`report.py`.** Draw the loss chart and the hit@k chart as soon as there are two runs.
 4. **`quantize.py` + `benchmark.py`.** Then add the quality-vs-latency chart.
 5. **`serving/`.** Then add the serving-latency chart.
+6. **The final test.** Pick the best run by its validation score and score it on the test split, once. Change nothing after seeing that number.
