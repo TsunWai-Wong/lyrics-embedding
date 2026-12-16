@@ -16,6 +16,7 @@ dependencies = [
     "pyyaml>=6.0.5",
     "sentence-transformers>=6.3.0",
     "torch>=2.15.0",
+    "torchvision>=0.29.2",  # EmbeddingGemma 2's processor has a video part that needs it
     "transformers>=5.27.1",
 ]
 
@@ -31,3 +32,6 @@ dev = [
 
 [tool.mypy]
 files = ["."]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

@@ -25,7 +25,8 @@ lyrics-embedding/
 │
 ├── configs/
 │   ├── smoke.yaml
-│   ├── base.yaml
+│   ├── baseline.yaml
+│   ├── baseline_both.yaml
 │   ├── exp01_lora_r16.yaml
 │   └── exp02_pairs.yaml
 │
@@ -95,17 +96,21 @@ GitHub ──git clone──► Kaggle run (T4 GPU) ◄── data/ as a private
 - **AGENTS.md**: the code style rules and the checks to run before a commit. **CLAUDE.md** only imports it, so Claude Code follows the same rules.
 - **pyproject.toml** and **uv.lock**: the dependencies for training, evaluation, quantization and the charts, locked to exact versions. `.python-version` pins Python 3.14. Run everything with `uv run`. vLLM is not here: it has its own environment in [serving/](#serving).
 - **.env.example**: placeholders for the values that change from one machine to another. The real `.env` is git-ignored.
+  - `DATA_DIR`: where `combined.jsonl` and `pairs.jsonl` are
   - `OUTPUT_DIR`: where models go
   - `RESULTS_DIR`: where numbers go
+  - `ENCODE_BATCH_SIZE`: how many texts to encode at once. It depends on the machine's memory, not on the run: 2 fits an 8 GB Mac.
   - `HF_TOKEN`: only needed for gated models
+  - `KAGGLE_USERNAME` and `KAGGLE_ENCODE_BATCH_SIZE`: read only by the [kaggle/](#kaggle) scripts, for the kernel ids and the T4's `ENCODE_BATCH_SIZE`
 - **.gitignore**: ignores `data/`, `outputs/`, `.env` and `kaggle/build/`, plus `.venv/` and the tool caches.
 
 ### configs/
 
 There is one YAML file per experiment. Every tunable value lives here, and the code never hard-codes them: the song text to use, the model name, the text prefixes, the maximum text lengths, the LoRA rank and layers, the learning rate, the batch size, the loss temperatures and weights, and the k values.
 
-- **smoke.yaml**: a tiny model and about 50 examples. It runs on your Mac (CPU or MPS) in about a minute and catches bugs before you spend GPU hours.
-- **base.yaml**: the base model with no training. Its score is the baseline that every later run must beat.
+- **smoke.yaml**: the real model, 4 songs, one epoch, short text limits and bf16. It trains on an 8 GB Mac in about a minute and catches bugs before you spend GPU hours. Because it uses the same model as the real runs, it tests the same code.
+- **baseline.yaml**: the base model with no training. Its score is the baseline that every later run must beat.
+- **baseline_both.yaml**: the same, with `document_text: both`.
 - **exp01_lora_r16.yaml**: the first real experiment, with the in-batch loss only.
 - **exp02_pairs.yaml**: the same, with the graded loss from `pairs.jsonl` added.
 
@@ -116,29 +121,32 @@ name: exp01_lora_r16
 data:
   document_text: lyric
   use_variants: true
+  max_examples: null
 model:
   base: google/embeddinggemma-2
   query_prefix: "task: search result | query: "
   document_prefix: "title: none | text: "
-  query_max_length: 64
-  document_max_length: 1024
+  query_max_length: 48
+  document_max_length: 1088
   dtype: float32
 lora:
   r: 16
   alpha: 32
   layers: all
+  modules: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
 train:
   epochs: 3
   batch_size: 16
   lr: 2.0e-4
   temperature: 0.05
-  checkpoint_every_steps: 200
+  checkpoint_every_steps: 56
+  seed: 0
 pairs:
   weight: 0.0
   target_temperature: 0.15
   score_weights: {semantic: 1.0, emotional: 1.0, thematic: 1.0}
 eval:
-  max_k: 20
+  max_k: 30
 quantize:
   model_variants: [fp32, fp16, int8]
   vector_formats: [fp32, int8, binary]
@@ -146,10 +154,14 @@ quantize:
 
 `dtype` and the two `quantize` lists are explained in [Number formats](#number-formats). The two prefixes are explained in [serving/](#serving). `train.temperature` and the `pairs` section are explained in [The two losses](#the-two-losses).
 
-- `data.document_text` picks the song text: `lyric` or `summary`.
+- `data.document_text` picks the song text: `lyric`, `summary` or `both`. With `both`, each song is encoded twice, once from its lyric and once from its summary, and the song's vector is the sum of the two, normalized. pop-can's experiment 5 found this raised hit@15 for its Cantonese songs from 73.5 to 84.1 with no training, because lyrics alone gave weak song vectors. Every song with a request here has Chinese lyrics, so the result should carry over. This project also trains the song side, which may close that gap: score `baseline` and `exp01` both ways, and keep `both` only if it still wins after training.
 - `data.use_variants` adds the 300 rewritten requests to the training requests.
-- Requests and songs have separate length limits, because a request is a short line and a lyric can run to 1,340 characters. The smoke run should measure token counts with the real tokenizer before these limits are fixed.
+- `data.max_examples` caps the number of examples. Only `smoke.yaml` sets it; every other run sets `null`.
+- A run that doesn't train, such as `baseline.yaml`, sets `lora`, `train` and `pairs` to `null`.
+- Requests and songs have separate length limits, because a request is a short line and a lyric can run to 1,340 characters. Measured with the real tokenizer, prefix included, requests reach 43 tokens and lyrics 1,066, so real runs set 48 and 1,088 and cut nothing.
+- `eval.max_k` is 30. pop-can's decider judges the top 30 songs it retrieves, so hit@30 says whether the right song reaches it. hit@15, which pop-can's LoRA experiments report, is on the same curve. MRR and nDCG use the whole ranking, so they need no k.
 - `lora.layers` sets which layers get LoRA: `all`, or a number counted from the top. pop-can's earlier runs trained only the top 8 of 24.
+- `lora.modules` names the modules in each chosen layer that get LoRA: the attention projections (`q_proj`, `k_proj`, `v_proj`, `o_proj`) and the MLP (`gate_proj`, `up_proj`, `down_proj`). Only the text model gets LoRA, even though the vision and audio parts have modules with the same names.
 
 ### data/
 
@@ -196,14 +208,14 @@ uv run python -m lyrics_embedding.train --config configs/exp01_lora_r16.yaml
 | `data.py` | — | `data/combined.jsonl`, `data/pairs.jsonl` | nothing: helpers that return each split's requests, songs and pairs, with the prefixes added |
 | `model.py` | — | — | helpers: load the base model, add LoRA, merge LoRA, save |
 | `train.py` | 1 | the training split of both files, and the validation split to pick the checkpoint | checkpoints and the merged model in `outputs/<run>/`, `results/<run>/train_log.csv` |
-| `evaluate.py` | 2 | a model, the validation requests (test only in the final run) and all 3,549 songs | `results/<run>/metrics.json` (hit@k for k = 1–20, MRR, nDCG) |
+| `evaluate.py` | 2 | a model, the validation requests (test only in the final run) and all 3,549 songs | `results/<run>/metrics.json` (hit@k for k = 1–30, MRR, nDCG) |
 | `quantize.py` | 3 | the merged model | the three model variants (see [Number formats](#number-formats)) in `outputs/<run>/` |
 | `benchmark.py` | 4 | each variant | `results/<run>/benchmark.json` (speed, memory, size and quality per variant) |
 | `report.py` | 5 | everything in `results/` | charts in `results/figures/` |
 
 Rules:
 
-- **`train.py` is a plain PyTorch loop with two loss terms,** explained in [The two losses](#the-two-losses). The `peft` library adds LoRA. It saves a checkpoint every `checkpoint_every_steps` steps, so a Kaggle run that ends early doesn't lose the work.
+- **`train.py` is a plain PyTorch loop with two loss terms,** explained in [The two losses](#the-two-losses). The `peft` library adds LoRA. It saves a checkpoint every `checkpoint_every_steps` steps and after the last step, so a Kaggle run that ends early doesn't lose the work. Set it below the run's total steps, or the last step is the only checkpoint. The checkpoint with the lowest validation loss is the one merged.
 - **Every decision uses the validation split:** choosing the checkpoint, comparing runs, and `benchmark.py`. `evaluate.py` scores the validation split unless it's given `--split test`. The test split is scored once, for the final model, at the very end.
 - **`evaluate.py` and `benchmark.py` write numbers only, never charts.**
 - **`benchmark.py` runs every variant through the same evaluation code as `evaluate.py`,** so quantization's quality loss is measured, not guessed.
@@ -215,12 +227,12 @@ One script does all the training. EmbeddingGemma is a single model: requests and
 
 Both losses work the same way. They build a table of cosine similarities, multiply it by 20 (1 / `train.temperature`), and take cross-entropy against target probabilities for each row. Only the targets differ, so one function computes both.
 
-1. **In-batch contrastive loss**, from `combined.jsonl`. Take 16 requests and their 16 songs and build a 16×16 table. Each row is a 16-way choice, and the target is 100% on the request's own song, so the loss is lowest when the true pair has the highest similarity in its row. The other 15 songs act as wrong answers. The training requests are the 582 originals plus the 300 variants.
+1. **In-batch contrastive loss**, from `combined.jsonl`. Take 16 requests and their 16 songs and build a 16×16 table. Each row is a 16-way choice, and the target is 100% on the request's own song, so the loss is lowest when the true pair has the highest similarity in its row. The other 15 songs act as wrong answers. The training requests are the 582 originals plus the 300 variants. When a request and its variant land in the same batch, their song is in the table twice. Both copies are right, so the target is split between them.
 2. **Graded loss**, from `pairs.jsonl`. This is a soft-label cross-entropy, a form of KL-divergence distillation. Each anchor song is compared with its 4 candidates, and the target is spread out instead of being 100% on one song. The three scores are combined with `pairs.score_weights`, divided by `pairs.target_temperature` (0.15) and passed through softmax: scores of 1.0 / 0.75 / 0.1 become about 84% / 16% / 0%. The model is pushed to put its own probabilities in the same shape. Both texts in a pair are songs, so this loss trains the song side directly.
 
 The total loss is `in-batch + pairs.weight × graded`. `exp01` sets `pairs.weight: 0` and trains on the in-batch loss alone, and `exp02` adds the graded loss. The validation score decides whether it helps.
 
-Training full lyrics with gradients costs GPU memory: 16 lyrics of up to 1,024 tokens each, in fp32. Turn on gradient checkpointing, and use the smoke run to find the largest batch that fits on the T4.
+Training full lyrics with gradients costs GPU memory: 16 lyrics of up to 852 tokens each (the longest training lyric), in fp32. Turn on gradient checkpointing, and use the smoke run to find the largest batch that fits on the T4.
 
 ### kaggle/
 
@@ -231,20 +243,22 @@ This folder runs the stages on Kaggle's free GPU from your terminal, with the Ka
   - use a T4 GPU, with internet on
   - attach the data Dataset
 - **run_template.py**: the script Kaggle runs.
-  1. It clones the repo at an exact commit.
-  2. It installs uv and runs `uv sync --frozen`. This downloads Python 3.14 and the exact packages in `uv.lock`, instead of using the ones Kaggle preinstalls, so the run matches your Mac.
+  1. It clones the repo at an exact commit into `/tmp/repo`. That is outside `/kaggle/working/`, so the repo and its packages aren't saved as output.
+  2. It installs uv and runs `uv sync --frozen`. This downloads Python 3.14 and the exact packages in `uv.lock`, instead of using the ones Kaggle preinstalls, so the run matches your Mac. It stops if `torch.cuda.is_available()` is false.
   3. It runs train → evaluate → quantize → benchmark for one config, scoring the validation split.
   4. It writes into `/kaggle/working/`, using the same `outputs/` and `results/` layout as the repo.
-- **push.sh `<run>`**: writes the config name and the current git commit into `run_template.py`, saves the result as `kaggle/build/run.py`, and pushes it. A pushed script can't take command-line arguments, which is why this step exists. Commit and push to GitHub first.
-- **pull.sh `<run>`**: downloads the finished run's files back into `outputs/` and `results/`.
+- **push.sh `<run>`**: writes the config name and the current git commit into `run_template.py`, saves the result as `kaggle/build/run.py`, and pushes it. A pushed script can't take command-line arguments, which is why this step exists. Commit and push to GitHub first: it stops if you haven't.
+  - Each config gets its own kernel, such as `lyrics-embedding-exp01-lora-r16` (Kaggle ids can't hold underscores). `kaggle kernels output` only downloads a kernel's latest version, so with one shared kernel, pushing exp02 would hide exp01's files.
+- **pull.sh `<run>`**: downloads the finished run's files and replaces `outputs/<run>/` and `results/<run>/` with them. The Kaggle log stays in `kaggle/build/output/<run>/`.
 
 ```json
 {
-  "id": "<user>/lyrics-embedding-run",
-  "title": "lyrics-embedding-run",
+  "id": "<user>/<slug>",
+  "title": "<slug>",
   "code_file": "run.py",
   "language": "python",
   "kernel_type": "script",
+  "is_private": "true",
   "enable_gpu": "true",
   "enable_internet": "true",
   "machine_shape": "NvidiaTeslaT4",
@@ -255,12 +269,14 @@ This folder runs the stages on Kaggle's free GPU from your terminal, with the Ka
 A full run is three commands:
 
 ```bash
-kaggle/push.sh exp01_lora_r16                      # start the GPU run
-kaggle kernels status <user>/lyrics-embedding-run  # running, finished or failed
-kaggle/pull.sh exp01_lora_r16                      # bring the results home
+kaggle/push.sh exp01_lora_r16                                         # start the GPU run
+uv run kaggle kernels status <user>/lyrics-embedding-exp01-lora-r16  # running, finished or failed
+kaggle/pull.sh exp01_lora_r16                                         # bring the results home
 ```
 
 Kaggle notes:
+
+- **Log in once with `uv run kaggle auth login`.** Kaggle CLI 2 no longer reads `KAGGLE_USERNAME` and `KAGGLE_KEY`.
 
 - **Use the T4, not the P100.** vLLM needs compute capability 7.0 or higher, and the P100 is 6.0. `machine_shape` sets the T4 explicitly.
 - **The free tier has limits.** You get about 30 GPU hours a week, and one run can last about 12 hours.
@@ -287,7 +303,7 @@ This folder serves the finetuned model through vLLM's OpenAI-compatible `/v1/emb
 
   - `--dtype float32` because of the overflow problem.
   - `--limit-mm-per-prompt` skips the vision and audio parts, which lyrics don't need. vLLM then loads only the 271M-number text model, which saves up to 64% of GPU memory.
-- **client.py**: sends a few texts and checks that the vectors match what `evaluate.py` produced for the same texts. This catches tokenizer, prefix, pooling or normalization mismatches. It runs in the main environment.
+- **client.py**: sends a few texts and checks that the vectors match what `evaluate.py` produced for the same texts. With `document_text: both`, it sends a song's lyric and summary and adds the two vectors, as `evaluate.py` does. This catches tokenizer, prefix, pooling or normalization mismatches. It runs in the main environment.
 - **load_test.py**: sends requests at rising concurrency. It writes p50 and p95 latency and requests per second to `results/<run>/serving.json`.
 
 What vLLM's support for EmbeddingGemma 2 means for this project:
@@ -383,7 +399,7 @@ Underflow is the opposite problem: tiny numbers round to 0. It matters when trai
 
 | Part | Format | Why |
 |---|---|---|
-| Smoke test on the Mac | fp32 | Simplest and works everywhere. Speed doesn't matter for 50 examples. |
+| Smoke test on the Mac | bf16 | In fp32 the model takes 3 GB, and an 8 GB Mac swaps: one training step took over a minute. In bf16 it takes 3.5 seconds. |
 | Training on the Kaggle T4 | fp32 | EmbeddingGemma breaks in fp16, and the T4 has no native bf16. On a GPU with bf16 (A100, L4, H100), bf16 would be the choice. |
 | LoRA adapter weights | fp32 | They're tiny, so a smaller format saves nothing, and fp32 keeps training stable. |
 | `evaluate.py` | fp32 | This is the reference score. Every other variant is compared against it. |
@@ -442,7 +458,7 @@ Four charts worth having:
 
 1. Training and validation loss over steps: did it learn, and when does it start to overfit?
    - Data: `train_log.csv`. File: `figures/loss.png`.
-2. hit@k for k = 1–20, one line per model.
+2. hit@k for k = 1–30, one line per model.
    - Data: `metrics.json`. File: `figures/hit_at_k.png`.
 3. Quality vs latency, one point per quantized variant. This is the quantization tradeoff in one picture.
    - Data: `benchmark.json`. File: `figures/quality_vs_latency.png`.
@@ -451,7 +467,7 @@ Four charts worth having:
 
 ## Build order
 
-1. **`data.py` + `evaluate.py`.** Score `base.yaml` on the validation split. That score is the baseline.
+1. **`data.py` + `evaluate.py`.** Score `baseline.yaml` on the validation split. That score is the baseline.
 2. **`train.py`.** Get `smoke.yaml` running on the Mac, then run `exp01_lora_r16.yaml` and `exp02_pairs.yaml` on Kaggle.
 3. **`report.py`.** Draw the loss chart and the hit@k chart as soon as there are two runs.
 4. **`quantize.py` + `benchmark.py`.** Then add the quality-vs-latency chart.
