@@ -4,6 +4,7 @@
 `kaggle/build/run.py`.
 """
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -14,6 +15,7 @@ def main(
     commit: str,
     repo_url: str,
     encode_batch_size: str,
+    cuda_alloc_conf: str,
     input_dir: Path,
     working_dir: Path,
     repo_dir: Path,
@@ -25,6 +27,7 @@ def main(
         commit: The git commit to run.
         repo_url: The repo to clone.
         encode_batch_size: `ENCODE_BATCH_SIZE` for this GPU.
+        cuda_alloc_conf: `PYTORCH_CUDA_ALLOC_CONF` for train and evaluate.
         input_dir: Where Kaggle attaches the datasets.
         working_dir: The folder Kaggle saves as the run's output.
         repo_dir: Where to clone the repo. It is outside `working_dir`, so the
@@ -47,6 +50,8 @@ def main(
     python = [*uv, "run", "--frozen", "python"]
     check = "import torch; print('CUDA:', torch.cuda.is_available()); assert torch.cuda.is_available()"
     _run_command([*python, "-c", check], repo_dir)
+    # Training pads each batch to a different length, which fragments GPU memory.
+    os.environ["PYTORCH_CUDA_ALLOC_CONF"] = cuda_alloc_conf
     config = f"configs/{run}.yaml"
     for stage in ["train", "evaluate"]:
         module = f"lyrics_embedding.{stage}"
@@ -65,6 +70,7 @@ if __name__ == "__main__":
         commit="__COMMIT__",
         repo_url="__REPO_URL__",
         encode_batch_size="__ENCODE_BATCH_SIZE__",
+        cuda_alloc_conf="expandable_segments:True",
         input_dir=Path("/kaggle/input"),
         working_dir=Path("/kaggle/working"),
         repo_dir=Path("/tmp/repo"),
