@@ -7,7 +7,7 @@ model:
   base: google/embeddinggemma-2
   query_prefix: "task: search result | query: "
   document_prefix: "title: none | text: "
-  query_max_length: 32
+  query_max_length: 48
   document_max_length: 128
   dtype: float32
 lora:

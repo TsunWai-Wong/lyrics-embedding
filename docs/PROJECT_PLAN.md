@@ -122,8 +122,8 @@ model:
   base: google/embeddinggemma-2
   query_prefix: "task: search result | query: "
   document_prefix: "title: none | text: "
-  query_max_length: 64
-  document_max_length: 1024
+  query_max_length: 48
+  document_max_length: 1088
   dtype: float32
 lora:
   r: 16
@@ -148,11 +148,11 @@ quantize:
 
 `dtype` and the two `quantize` lists are explained in [Number formats](#number-formats). The two prefixes are explained in [serving/](#serving). `train.temperature` and the `pairs` section are explained in [The two losses](#the-two-losses).
 
-- `data.document_text` picks the song text: `lyric` or `summary`.
+- `data.document_text` picks the song text: `lyric`, `summary` or `both`. With `both`, each song is encoded twice, once from its lyric and once from its summary, and the song's vector is the sum of the two, normalized. pop-can's experiment 5 found this raised hit@15 for its Cantonese songs from 73.5 to 84.1 with no training, because lyrics alone gave weak song vectors. Every song with a request here has Chinese lyrics, so the result should carry over. This project also trains the song side, which may close that gap: score `baseline` and `exp01` both ways, and keep `both` only if it still wins after training.
 - `data.use_variants` adds the 300 rewritten requests to the training requests.
 - `data.max_examples` caps the number of examples. Only `smoke.yaml` sets it; every other run sets `null`.
 - A run that doesn't train, such as `baseline.yaml`, sets `lora`, `train` and `pairs` to `null`.
-- Requests and songs have separate length limits, because a request is a short line and a lyric can run to 1,340 characters. The smoke run should measure token counts with the real tokenizer before these limits are fixed.
+- Requests and songs have separate length limits, because a request is a short line and a lyric can run to 1,340 characters. Measured with the real tokenizer, prefix included, requests reach 43 tokens and lyrics 1,066, so real runs set 48 and 1,088 and cut nothing.
 - `lora.layers` sets which layers get LoRA: `all`, or a number counted from the top. pop-can's earlier runs trained only the top 8 of 24.
 
 ### data/
@@ -224,7 +224,7 @@ Both losses work the same way. They build a table of cosine similarities, multip
 
 The total loss is `in-batch + pairs.weight × graded`. `exp01` sets `pairs.weight: 0` and trains on the in-batch loss alone, and `exp02` adds the graded loss. The validation score decides whether it helps.
 
-Training full lyrics with gradients costs GPU memory: 16 lyrics of up to 1,024 tokens each, in fp32. Turn on gradient checkpointing, and use the smoke run to find the largest batch that fits on the T4.
+Training full lyrics with gradients costs GPU memory: 16 lyrics of up to 852 tokens each (the longest training lyric), in fp32. Turn on gradient checkpointing, and use the smoke run to find the largest batch that fits on the T4.
 
 ### kaggle/
 
@@ -291,7 +291,7 @@ This folder serves the finetuned model through vLLM's OpenAI-compatible `/v1/emb
 
   - `--dtype float32` because of the overflow problem.
   - `--limit-mm-per-prompt` skips the vision and audio parts, which lyrics don't need. vLLM then loads only the 271M-number text model, which saves up to 64% of GPU memory.
-- **client.py**: sends a few texts and checks that the vectors match what `evaluate.py` produced for the same texts. This catches tokenizer, prefix, pooling or normalization mismatches. It runs in the main environment.
+- **client.py**: sends a few texts and checks that the vectors match what `evaluate.py` produced for the same texts. With `document_text: both`, it sends a song's lyric and summary and adds the two vectors, as `evaluate.py` does. This catches tokenizer, prefix, pooling or normalization mismatches. It runs in the main environment.
 - **load_test.py**: sends requests at rising concurrency. It writes p50 and p95 latency and requests per second to `results/<run>/serving.json`.
 
 What vLLM's support for EmbeddingGemma 2 means for this project:

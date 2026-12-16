@@ -17,7 +17,7 @@ class _Section(BaseModel):
 class DataSettings(_Section):
     """Which song text and requests to use."""
 
-    document_text: Literal["lyric", "summary"]
+    document_text: Literal["lyric", "summary", "both"]
     use_variants: bool
     max_examples: int | None
 
