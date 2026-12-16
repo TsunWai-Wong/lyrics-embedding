@@ -25,7 +25,7 @@ lyrics-embedding/
 │
 ├── configs/
 │   ├── smoke.yaml
-│   ├── base.yaml
+│   ├── baseline.yaml
 │   ├── exp01_lora_r16.yaml
 │   └── exp02_pairs.yaml
 │
@@ -95,6 +95,7 @@ GitHub ──git clone──► Kaggle run (T4 GPU) ◄── data/ as a private
 - **AGENTS.md**: the code style rules and the checks to run before a commit. **CLAUDE.md** only imports it, so Claude Code follows the same rules.
 - **pyproject.toml** and **uv.lock**: the dependencies for training, evaluation, quantization and the charts, locked to exact versions. `.python-version` pins Python 3.14. Run everything with `uv run`. vLLM is not here: it has its own environment in [serving/](#serving).
 - **.env.example**: placeholders for the values that change from one machine to another. The real `.env` is git-ignored.
+  - `DATA_DIR`: where `combined.jsonl` and `pairs.jsonl` are
   - `OUTPUT_DIR`: where models go
   - `RESULTS_DIR`: where numbers go
   - `HF_TOKEN`: only needed for gated models
@@ -104,8 +105,8 @@ GitHub ──git clone──► Kaggle run (T4 GPU) ◄── data/ as a private
 
 There is one YAML file per experiment. Every tunable value lives here, and the code never hard-codes them: the song text to use, the model name, the text prefixes, the maximum text lengths, the LoRA rank and layers, the learning rate, the batch size, the loss temperatures and weights, and the k values.
 
-- **smoke.yaml**: a tiny model and about 50 examples. It runs on your Mac (CPU or MPS) in about a minute and catches bugs before you spend GPU hours.
-- **base.yaml**: the base model with no training. Its score is the baseline that every later run must beat.
+- **smoke.yaml**: the real model, 32 examples, one epoch and short text limits. It runs on your Mac (CPU or MPS) and catches bugs before you spend GPU hours. Because it uses the same model as the real runs, it tests the same code.
+- **baseline.yaml**: the base model with no training. Its score is the baseline that every later run must beat.
 - **exp01_lora_r16.yaml**: the first real experiment, with the in-batch loss only.
 - **exp02_pairs.yaml**: the same, with the graded loss from `pairs.jsonl` added.
 
@@ -116,6 +117,7 @@ name: exp01_lora_r16
 data:
   document_text: lyric
   use_variants: true
+  max_examples: null
 model:
   base: google/embeddinggemma-2
   query_prefix: "task: search result | query: "
@@ -148,6 +150,8 @@ quantize:
 
 - `data.document_text` picks the song text: `lyric` or `summary`.
 - `data.use_variants` adds the 300 rewritten requests to the training requests.
+- `data.max_examples` caps the number of examples. Only `smoke.yaml` sets it; every other run sets `null`.
+- A run that doesn't train, such as `baseline.yaml`, sets `lora`, `train` and `pairs` to `null`.
 - Requests and songs have separate length limits, because a request is a short line and a lyric can run to 1,340 characters. The smoke run should measure token counts with the real tokenizer before these limits are fixed.
 - `lora.layers` sets which layers get LoRA: `all`, or a number counted from the top. pop-can's earlier runs trained only the top 8 of 24.
 
@@ -383,7 +387,7 @@ Underflow is the opposite problem: tiny numbers round to 0. It matters when trai
 
 | Part | Format | Why |
 |---|---|---|
-| Smoke test on the Mac | fp32 | Simplest and works everywhere. Speed doesn't matter for 50 examples. |
+| Smoke test on the Mac | fp32 | Simplest and works everywhere. Speed doesn't matter for 32 examples. |
 | Training on the Kaggle T4 | fp32 | EmbeddingGemma breaks in fp16, and the T4 has no native bf16. On a GPU with bf16 (A100, L4, H100), bf16 would be the choice. |
 | LoRA adapter weights | fp32 | They're tiny, so a smaller format saves nothing, and fp32 keeps training stable. |
 | `evaluate.py` | fp32 | This is the reference score. Every other variant is compared against it. |
@@ -451,7 +455,7 @@ Four charts worth having:
 
 ## Build order
 
-1. **`data.py` + `evaluate.py`.** Score `base.yaml` on the validation split. That score is the baseline.
+1. **`data.py` + `evaluate.py`.** Score `baseline.yaml` on the validation split. That score is the baseline.
 2. **`train.py`.** Get `smoke.yaml` running on the Mac, then run `exp01_lora_r16.yaml` and `exp02_pairs.yaml` on Kaggle.
 3. **`report.py`.** Draw the loss chart and the hit@k chart as soon as there are two runs.
 4. **`quantize.py` + `benchmark.py`.** Then add the quality-vs-latency chart.
