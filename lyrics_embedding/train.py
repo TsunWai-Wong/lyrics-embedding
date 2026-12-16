@@ -202,8 +202,9 @@ def train_model(settings: Settings) -> Path:
             print(f"step {step}/{last_step}: train {loss.item():.4f}, val {val_loss}")
 
     if model.device.type == "cuda":
-        peak = torch.cuda.max_memory_reserved(model.device) / 2**30
-        print(f"Peak GPU memory: {peak:.2f} GiB")
+        allocated = torch.cuda.max_memory_allocated(model.device) / 2**30
+        reserved = torch.cuda.max_memory_reserved(model.device) / 2**30
+        print(f"Peak GPU memory: {allocated:.2f} GiB used, {reserved:.2f} GiB reserved")
     print(f"Merging checkpoint-{best_step}, validation loss {best_loss:.4f}")
     load_lora(model, run_dir / f"checkpoint-{best_step}")
     merge_lora(model)
