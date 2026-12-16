@@ -1,0 +1,11 @@
+data/
+outputs/
+.env
+kaggle/build/
+
+.venv/
+__pycache__/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.DS_Store

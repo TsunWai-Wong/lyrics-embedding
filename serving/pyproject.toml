@@ -1,0 +1,11 @@
+[project]
+name = "lyrics-embedding-serving"
+version = "0.1.0"
+description = "vLLM server for the finetuned model, in its own environment (Linux + NVIDIA GPU only)"
+requires-python = ">=3.14"
+dependencies = [
+    "vllm>=0.35.0",
+]
+
+[tool.uv]
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]

@@ -1,0 +1,409 @@
+# lyrics-embedding: project plan
+
+This project finetunes an open embedding model so that a request in plain words finds the right songs by their lyrics. It covers the whole path:
+
+- training in PyTorch on Kaggle's free GPU
+- evaluation
+- quantization
+- benchmarking
+- serving with vLLM
+
+The main idea: **five stages, one file per stage, and one config file per run.** Kaggle runs the same code that you test on your Mac.
+
+## Project structure
+
+```
+lyrics-embedding/
+├── README.md
+├── AGENTS.md
+├── CLAUDE.md
+├── pyproject.toml
+├── uv.lock
+├── .python-version
+├── .env.example
+├── .gitignore
+│
+├── configs/
+│   ├── smoke.yaml
+│   ├── base.yaml
+│   └── exp01_lora_r16.yaml
+│
+├── data/
+│   ├── raw/
+│   └── processed/
+│
+├── docs/
+│   └── PROJECT_PLAN.md
+│
+├── lyrics_embedding/
+│   ├── __init__.py
+│   ├── config.py
+│   ├── data.py
+│   ├── model.py
+│   ├── train.py
+│   ├── evaluate.py
+│   ├── quantize.py
+│   ├── benchmark.py
+│   └── report.py
+│
+├── kaggle/
+│   ├── kernel-metadata.json
+│   ├── run_template.py
+│   ├── push.sh
+│   └── pull.sh
+│
+├── serving/
+│   ├── pyproject.toml
+│   ├── uv.lock
+│   ├── .python-version
+│   ├── serve.sh
+│   ├── client.py
+│   └── load_test.py
+│
+├── tests/
+├── outputs/
+└── results/
+    ├── <run>/
+    └── figures/
+```
+
+## How a run flows
+
+```
+Mac: write code, run smoke.yaml, run tests
+        │ git push
+        ▼
+GitHub ──git clone──► Kaggle run (T4 GPU) ◄── data/ as a private Kaggle Dataset
+                          │ train → evaluate → quantize → benchmark
+                          ▼
+            kaggle/pull.sh → outputs/ (models) + results/ (numbers)
+                          │
+              ┌───────────┴───────────┐
+              ▼                       ▼
+   report.py → results/figures/   serving/ → vLLM
+```
+
+## What each folder is for
+
+### Root files
+
+- **README.md**: says what the project does, shows how to run each stage, and holds the latest results table and charts.
+- **AGENTS.md**: the code style rules and the checks to run before a commit. **CLAUDE.md** only imports it, so Claude Code follows the same rules.
+- **pyproject.toml** and **uv.lock**: the dependencies for training, evaluation, quantization and the charts, locked to exact versions. `.python-version` pins Python 3.14. Run everything with `uv run`. vLLM is not here: it has its own environment in [serving/](#serving).
+- **.env.example**: placeholders for the values that change from one machine to another. The real `.env` is git-ignored.
+  - `OUTPUT_DIR`: where models go
+  - `RESULTS_DIR`: where numbers go
+  - `HF_TOKEN`: only needed for gated models
+- **.gitignore**: ignores `data/`, `outputs/`, `.env` and `kaggle/build/`, plus `.venv/` and the tool caches.
+
+### configs/
+
+There is one YAML file per experiment. Every tunable value lives here, and the code never hard-codes them: the model name, the text prefixes, the maximum text length, the LoRA rank, the learning rate, the batch size, the loss temperature and the k values.
+
+- **smoke.yaml**: a tiny model and about 50 examples. It runs on your Mac (CPU or MPS) in about a minute and catches bugs before you spend GPU hours.
+- **base.yaml**: the base model with no training. Its score is the baseline that every later run must beat.
+- **exp01_lora_r16.yaml**: the first real experiment.
+
+The `name` field sets the run's folders: `outputs/<name>/` and `results/<name>/`. Runs never overwrite each other.
+
+```yaml
+name: exp01_lora_r16
+model:
+  base: google/embeddinggemma-2
+  query_prefix: "task: search result | query: "
+  document_prefix: "title: none | text: "
+  max_length: 256
+  dtype: float32
+lora:
+  r: 16
+  alpha: 32
+train:
+  epochs: 3
+  batch_size: 64
+  lr: 2.0e-4
+  temperature: 0.05
+  checkpoint_every_steps: 200
+eval:
+  max_k: 20
+quantize:
+  model_variants: [fp32, fp16, int8]
+  vector_formats: [fp32, int8, binary]
+```
+
+`dtype` and the two `quantize` lists are explained in [Number formats](#number-formats). The two prefixes are explained in [serving/](#serving).
+
+### data/
+
+This folder is git-ignored. It is uploaded to Kaggle as a private Dataset: use `kaggle datasets create` the first time and `kaggle datasets version` after that.
+
+- **raw/**: the data as collected.
+- **processed/**: the files `data.py` writes:
+  - `train.jsonl`: `{"query", "positive"}` pairs to train on.
+  - `val.jsonl`: the same shape as `train.jsonl`. It picks the best checkpoint and shows when training starts to overfit.
+  - `test.jsonl`: `{"query", "relevant_ids"}`. This split is frozen and never trained on.
+  - `corpus.jsonl`: `{"id", "text"}` for every song the search runs over.
+
+### docs/
+
+Plans and decisions, including this file.
+
+### lyrics_embedding/
+
+This is the Python package. Its name is the root folder's name with an underscore, because Python imports can't contain dashes. Each stage is a module, and every stage runs the same way from the repo root. `uv run` installs the locked dependencies on first use; the package itself is never installed:
+
+```bash
+uv run python -m lyrics_embedding.train --config configs/exp01_lora_r16.yaml
+```
+
+| File | Stage | Reads | Writes |
+|---|---|---|---|
+| `config.py` | — | a YAML file + `.env` | a typed settings object |
+| `data.py` | 1 | `data/raw/` | `data/processed/` |
+| `model.py` | — | — | helpers: load the base model, add LoRA, merge LoRA, save |
+| `train.py` | 2 | train and val splits | checkpoints and the merged model in `outputs/<run>/`, `results/<run>/train_log.csv` |
+| `evaluate.py` | 3 | a model + test split + corpus | `results/<run>/metrics.json` (hit@k for k = 1–20, MRR, nDCG) |
+| `quantize.py` | 4 | the merged model | the three model variants (see [Number formats](#number-formats)) in `outputs/<run>/` |
+| `benchmark.py` | 5 | each variant | `results/<run>/benchmark.json` (speed, memory, size and quality per variant) |
+| `report.py` | 6 | everything in `results/` | charts in `results/figures/` |
+
+Rules:
+
+- **`train.py` is a plain PyTorch loop.** It uses an in-batch-negatives contrastive loss, and the `peft` library adds LoRA. It saves a checkpoint every `checkpoint_every_steps` steps, so a Kaggle run that ends early doesn't lose the work.
+- **`evaluate.py` and `benchmark.py` write numbers only, never charts.**
+- **`benchmark.py` runs every variant through the same evaluation code as `evaluate.py`,** so quantization's quality loss is measured, not guessed.
+- **`benchmark.py` also checks every variant's vectors for NaN and compares them with the fp32 vectors.** This catches the overflow problem.
+
+### kaggle/
+
+This folder runs the stages on Kaggle's free GPU from your terminal, with the Kaggle CLI. There are no notebooks.
+
+- **kernel-metadata.json**: tells Kaggle to:
+  - run `run.py` as a script
+  - use a T4 GPU, with internet on
+  - attach the data Dataset
+- **run_template.py**: the script Kaggle runs.
+  1. It clones the repo at an exact commit.
+  2. It installs uv and runs `uv sync --frozen`. This downloads Python 3.14 and the exact packages in `uv.lock`, instead of using the ones Kaggle preinstalls, so the run matches your Mac.
+  3. It runs train → evaluate → quantize → benchmark for one config.
+  4. It writes into `/kaggle/working/`, using the same `outputs/` and `results/` layout as the repo.
+- **push.sh `<run>`**: writes the config name and the current git commit into `run_template.py`, saves the result as `kaggle/build/run.py`, and pushes it. A pushed script can't take command-line arguments, which is why this step exists. Commit and push to GitHub first.
+- **pull.sh `<run>`**: downloads the finished run's files back into `outputs/` and `results/`.
+
+```json
+{
+  "id": "<user>/lyrics-embedding-run",
+  "title": "lyrics-embedding-run",
+  "code_file": "run.py",
+  "language": "python",
+  "kernel_type": "script",
+  "enable_gpu": "true",
+  "enable_internet": "true",
+  "machine_shape": "NvidiaTeslaT4",
+  "dataset_sources": ["<user>/lyrics-embedding-data"]
+}
+```
+
+A full run is three commands:
+
+```bash
+kaggle/push.sh exp01_lora_r16                      # start the GPU run
+kaggle kernels status <user>/lyrics-embedding-run  # running, finished or failed
+kaggle/pull.sh exp01_lora_r16                      # bring the results home
+```
+
+Kaggle notes:
+
+- **Use the T4, not the P100.** vLLM needs compute capability 7.0 or higher, and the P100 is 6.0. `machine_shape` sets the T4 explicitly.
+- **The free tier has limits.** You get about 30 GPU hours a week, and one run can last about 12 hours.
+- **Each run installs its own packages.** Kaggle's preinstalled Python and packages won't match `uv.lock`, so `run_template.py` runs `uv sync --frozen`. Downloading torch and its CUDA libraries adds a few minutes to each run. The locked torch is built for CUDA 13, which still supports the T4. The first run should check that `torch.cuda.is_available()` is true.
+- **You can only add secrets by hand, in Kaggle's web editor.** To need none:
+  - Keep the repo public, so `git clone` needs no token.
+  - `google/embeddinggemma-2` isn't gated on Hugging Face, so it needs no token.
+  - The older `google/embeddinggemma-300m` is gated. Either add `HF_TOKEN` once in the web UI, or attach the Kaggle Models copy with `model_sources` and load it from `/kaggle/input/`.
+- **Use fp32 on the T4.** [Number formats](#number-formats) explains why.
+
+### serving/
+
+This folder serves the finetuned model through vLLM's OpenAI-compatible `/v1/embeddings` endpoint.
+
+**vLLM has its own environment.** `serving/` is a separate uv project with its own `pyproject.toml` and `uv.lock`. vLLM pins an exact torch version (vLLM 0.35 pins torch 2.14), so keeping it out of the main lockfile lets training use a newer torch. The two never need to share an environment: the vLLM server is a separate process and doesn't import this project's code. The serving lockfile resolves for Linux x86_64 only, so `uv sync` in `serving/` stops with an error on the Mac.
+
+- **serve.sh**: runs vLLM from the serving environment:
+
+  ```bash
+  uv run --project serving vllm serve outputs/<run>/merged \
+    --runner pooling --dtype float32 \
+    --limit-mm-per-prompt image=0,audio=0,video=0
+  ```
+
+  - `--dtype float32` because of the overflow problem.
+  - `--limit-mm-per-prompt` skips the vision and audio parts, which lyrics don't need. vLLM then loads only the 271M-number text model, which saves up to 64% of GPU memory.
+- **client.py**: sends a few texts and checks that the vectors match what `evaluate.py` produced for the same texts. This catches tokenizer, prefix, pooling or normalization mismatches. It runs in the main environment.
+- **load_test.py**: sends requests at rising concurrency. It writes p50 and p95 latency and requests per second to `results/<run>/serving.json`.
+
+What vLLM's support for EmbeddingGemma 2 means for this project:
+
+- **vLLM supports it from version 0.32**, as the `EmbeddingGemma2Model` architecture. The serving lockfile pins 0.35. vLLM does the mean pooling and the L2 normalization inside the model code.
+- **vLLM can't serve LoRA adapters for this model yet.** That support is still an open pull request. So serving the merged model, with the LoRA folded into the base by `model.py`, is required, not just simpler.
+- **`model.py` must save the merged model in the same format as `google/embeddinggemma-2`:** the same config, the same weight names, and the vision and audio parts still included. vLLM then loads it exactly like the original, and `--limit-mm-per-prompt` skips the unused parts at load time.
+- **The model expects a text prefix, and vLLM doesn't add it.** EmbeddingGemma 2 was trained with a short prefix on every text: `task: search result | query: ` before a query, and `title: <title> | text: ` before a document, with `none` when there is no title. The client must send them. Training, `evaluate.py` and `client.py` must use the same prefixes, which is why they live in the config. Putting the song's title in place of `none` is an experiment worth trying.
+- **vLLM tested this model on an A100 and an H200, not a T4.** The first serving run on Kaggle is also the first check that it works on the T4.
+
+vLLM needs an NVIDIA GPU, so it won't run on the Mac. Test it on Kaggle: run `uv sync --frozen --project serving`, start the server in the background, run `client.py` and `load_test.py` against localhost, then stop the server. If vLLM gives trouble, Hugging Face's Text Embeddings Inference is an alternative built only for embeddings.
+
+### tests/
+
+Fast CPU tests, run with `pytest` before every push:
+
+- the metric math (hit@k on a hand-made example)
+- the data file format
+- one training step on a tiny model
+
+### outputs/
+
+This folder is git-ignored and holds the big files: checkpoints, the merged model and the quantized variants. There is one folder per run: `outputs/<run>/`.
+
+### results/
+
+This folder is committed. It holds small files only, which makes it the history of every experiment.
+
+- `results/<run>/metrics.json`: the config, the git commit and the quality metrics.
+- `results/<run>/benchmark.json`: speed, memory, size and quality for each variant.
+- `results/<run>/train_log.csv`: training and validation loss per step.
+- `results/<run>/serving.json`: latency and requests per second for each concurrency level.
+- `results/figures/`: the charts from `report.py`.
+
+## Number formats
+
+### What a format is
+
+A model is a very large list of numbers, called its weights. The format says how many bits each number uses. Fewer bits make the model smaller and faster, but every number is rounded more.
+
+| Format | Bytes per number | 100M numbers take | Precision | Largest number | Notes |
+|---|---|---|---|---|---|
+| fp32 | 4 | 400 MB | ~7 digits | ~3.4 × 10³⁸ | The safe default. Slowest and biggest. |
+| bf16 | 2 | 200 MB | ~2–3 digits | ~3.4 × 10³⁸ | Same range as fp32, rougher rounding. The T4 has no native support for it. |
+| fp16 | 2 | 200 MB | ~3–4 digits | **65,504** | Fast on the T4, but the small range causes the overflow problem. |
+| int8 | 1 | 100 MB | 256 allowed values per group, plus a scale | set by the scale | Only for running a model, not training it. Fast on CPUs. |
+
+Skip int4 and fp8. int4 loses too much on a model this small, and fp8 needs a newer GPU than the T4.
+
+### The formats EmbeddingGemma ships in
+
+| Model | Stored as | Numbers | File size | Gated on Hugging Face |
+|---|---|---|---|---|
+| `google/embeddinggemma-300m` | fp32 | 303M | 1.2 GB | Yes, needs `HF_TOKEN` |
+| `google/embeddinggemma-2` | bf16 | 744M: text 271M, audio 305M, vision 167M | 1.5 GB | No |
+
+- **Google publishes EmbeddingGemma 2 only in bf16, but this project loads it as fp32** (`model.dtype: float32`). The conversion is exact, so there's no need to look for an fp32 copy.
+- **"Stored as" is only how the file saves the weights.** You choose the format the model runs in when you load it, with `model.dtype` in the config.
+- **Loading bf16 weights as fp32 loses nothing.** A bf16 number is an fp32 number with its last 16 bits cut off, so turning it back into fp32 is exact. It only uses twice the memory.
+- **Going the other way rounds every number:** fp32 to bf16, fp16 or int8.
+- **Lyrics only need the text part of EmbeddingGemma 2.** The audio and vision parts still take memory if the library loads them.
+- **Google says to run EmbeddingGemma in fp32 or bf16, never fp16.** The EmbeddingGemma 2 model card explains why: its "activation range exceeds the dynamic range of float16", and in fp16 it "returns NaN or silently degraded embeddings rather than raising an error".
+
+### The overflow problem
+
+Every format has a largest number it can hold. For fp16 that number is 65,504.
+
+While the model runs, it computes many in-between numbers, called activations. They are the results of multiplying and adding the weights, layer by layer. The weights themselves are small, but in Gemma models some activations grow past 65,504.
+
+Here is what happens in fp16:
+
+1. A number past 65,504 becomes `inf` (infinity).
+2. A later step computes something like `inf − inf`, which gives `NaN` ("not a number").
+3. Anything computed from a `NaN` is also `NaN`, so it spreads. Within a few layers the whole output vector can be `NaN`.
+
+Think of a calculator whose screen can only show numbers up to 65,504. A bigger result shows "Error", and every sum that uses that Error also shows Error.
+
+**The dangerous part is that nothing raises an error.** There are two ways it can go:
+
+- The vectors come out as `NaN`, and search returns nonsense.
+- Only some values break. The vectors are then quietly worse, and hit@k drops with no visible cause.
+
+bf16 doesn't have this problem. It has the same range as fp32 and only rounds more roughly. That's why Google says bf16 or fp32.
+
+How this project catches it:
+
+- `benchmark.py` checks every variant's vectors for `NaN` and compares them with the fp32 vectors. Their cosine similarity should be close to 1.
+- `client.py` runs the same check on the served model.
+
+Underflow is the opposite problem: tiny numbers round to 0. It matters when training in fp16, because small gradients become 0, and a technique called loss scaling fixes it. This project trains in fp32, so it doesn't come up.
+
+### Which format in each part
+
+| Part | Format | Why |
+|---|---|---|
+| Smoke test on the Mac | fp32 | Simplest and works everywhere. Speed doesn't matter for 50 examples. |
+| Training on the Kaggle T4 | fp32 | EmbeddingGemma breaks in fp16, and the T4 has no native bf16. On a GPU with bf16 (A100, L4, H100), bf16 would be the choice. |
+| LoRA adapter weights | fp32 | They're tiny, so a smaller format saves nothing, and fp32 keeps training stable. |
+| `evaluate.py` | fp32 | This is the reference score. Every other variant is compared against it. |
+| `quantize.py` | fp32, fp16, int8 | The three model variants below. |
+| `benchmark.py` | each variant on the hardware it's meant for | fp32 and fp16 on the T4, int8 on the CPU. |
+| Serving with vLLM on the T4 | fp32 (`--dtype float32`) | The same overflow problem as training. |
+| Stored song vectors | fp32, plus int8 and binary in the benchmark | Shows how much index size you save and how much hit@k you lose. |
+
+Set `model.dtype` in the config. Don't choose the format with `torch.cuda.is_bf16_supported()`: on recent PyTorch it can say yes on a T4, because PyTorch can emulate bf16 there, slowly.
+
+### The three model variants
+
+`quantize.py` makes exactly three model variants:
+
+- **fp32 in PyTorch**
+- **fp16 in PyTorch on the GPU**
+- **int8 in ONNX Runtime on the CPU**
+
+What each one is for:
+
+- **fp32 in PyTorch** is the reference. Every other variant is measured against it.
+- **fp16 in PyTorch on the GPU** tests whether a model half the size runs faster on the T4.
+  - Expect EmbeddingGemma to break here, because of the overflow problem. The benchmark records that as evidence: the `NaN` count and the similarity to fp32.
+  - Models that do work in fp16, such as multilingual-e5 or bge-m3, get about a 2× speedup.
+- **int8 in ONNX Runtime on the CPU** tests whether a model a quarter of the size is fast enough to serve without a GPU. int8 stores a scale for each group of numbers, so large values don't overflow the way they do in fp16. It loses some precision instead.
+
+ONNX is a file format, not a number format. It lets the model run outside PyTorch, in ONNX Runtime, which is fast on CPUs.
+
+### Song vector formats
+
+This is separate from the model. Every song gets one vector, stored for search, and each vector holds hundreds of numbers. In the benchmark, the vectors are stored three ways:
+
+| Format | Size per number | Compared with fp32 |
+|---|---|---|
+| fp32 | 4 bytes | the reference |
+| int8 | 1 byte | 4× smaller |
+| binary | 1 bit | 32× smaller |
+
+The benchmark shows how much hit@k each format loses. With a few thousand songs, the whole index is a few MB in any format, so this is a learning exercise here, not a real need.
+
+### Three rules
+
+1. **Train and evaluate in fp32** unless both the GPU and the model support something smaller.
+2. **Shrink only for serving,** and keep a smaller variant only if the benchmark shows the quality held.
+3. **Always compare against fp32.** It's the ground truth for every other variant.
+
+## report.py and the charts
+
+`report.py` reads every `results/<run>/` folder and draws charts with matplotlib into `results/figures/`. It runs on the Mac in seconds. Drawing is kept apart from evaluating and benchmarking for three reasons:
+
+- The useful charts compare runs, and one evaluate run only knows about itself.
+- You can redraw or restyle a chart without spending Kaggle GPU hours.
+- The README can show the latest charts straight from `results/figures/`.
+
+Four charts worth having:
+
+1. Training and validation loss over steps: did it learn, and when does it start to overfit?
+   - Data: `train_log.csv`. File: `figures/loss.png`.
+2. hit@k for k = 1–20, one line per model.
+   - Data: `metrics.json`. File: `figures/hit_at_k.png`.
+3. Quality vs latency, one point per quantized variant. This is the quantization tradeoff in one picture.
+   - Data: `benchmark.json`. File: `figures/quality_vs_latency.png`.
+4. Serving: p95 latency as concurrent requests increase.
+   - Data: `serving.json`. File: `figures/serving_latency.png`.
+
+## Build order
+
+1. **`data.py` + `evaluate.py`.** Score `base.yaml`. That score is the baseline. Freeze the test split.
+2. **`train.py`.** Get `smoke.yaml` running on the Mac, then run `exp01_lora_r16.yaml` on Kaggle.
+3. **`report.py`.** Draw the loss chart and the hit@k chart as soon as there are two runs.
+4. **`quantize.py` + `benchmark.py`.** Then add the quality-vs-latency chart.
+5. **`serving/`.** Then add the serving-latency chart.

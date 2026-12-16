@@ -1,0 +1,33 @@
+[project]
+name = "lyrics-embedding"
+version = "0.1.0"
+description = "Finetune an open embedding model to find songs by their lyrics"
+requires-python = ">=3.14"
+dependencies = [
+    "httpx>=0.29.0",
+    "matplotlib>=3.11.2",
+    "numpy>=2.4.6",
+    "onnx>=1.23.2",
+    "onnxruntime>=1.32.0",
+    "onnxscript>=0.7.2",
+    "peft>=0.22.0",
+    "pydantic>=2.14.4",
+    "python-dotenv>=1.2.4",
+    "pyyaml>=6.0.5",
+    "sentence-transformers>=6.3.0",
+    "torch>=2.15.0",
+    "transformers>=5.27.1",
+]
+
+[dependency-groups]
+dev = [
+    "kaggle>=2.2.5",
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "ruff>=0.17.7",
+    "six>=1.17.0",
+    "types-pyyaml>=6.0.12.20261215",
+]
+
+[tool.mypy]
+files = ["."]
