@@ -1,4 +1,4 @@
-"""Run one config on Kaggle: clone the repo at a commit, sync it with uv, train, evaluate and quantize.
+"""Run one config on Kaggle: clone the repo at a commit, sync it with uv, train, evaluate, quantize and benchmark.
 
 `kaggle/push.sh` fills in the values at the bottom and saves the result as
 `kaggle/build/run.py`.
@@ -20,7 +20,7 @@ def main(
     working_dir: Path,
     repo_dir: Path,
 ) -> None:
-    """Train, evaluate and quantize one config, and write `outputs/` and `results/` to `working_dir`.
+    """Train, evaluate, quantize and benchmark one config, and write `outputs/` and `results/` to `working_dir`.
 
     Args:
         run: The config's name, as in `configs/<run>.yaml`.
@@ -53,7 +53,7 @@ def main(
     # Training pads each batch to a different length, which fragments GPU memory.
     os.environ["PYTORCH_CUDA_ALLOC_CONF"] = cuda_alloc_conf
     config = f"configs/{run}.yaml"
-    for stage in ["train", "evaluate", "quantize"]:
+    for stage in ["train", "evaluate", "quantize", "benchmark"]:
         module = f"lyrics_embedding.{stage}"
         _run_command([*python, "-m", module, "--config", config], repo_dir)
 

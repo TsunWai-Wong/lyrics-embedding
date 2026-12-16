@@ -52,7 +52,7 @@ uv run python -m lyrics_embedding.evaluate --config configs/smoke.yaml
 uv run python -m lyrics_embedding.evaluate --config configs/baseline.yaml
 ```
 
-**Training on Kaggle.** Kaggle clones the pushed commit, then trains, evaluates and quantizes one config on a T4. First, log in once with `uv run kaggle auth login`, and upload `data/` as a private Kaggle Dataset named `lyrics-embedding-data`. Then commit and push to GitHub, and run:
+**Training on Kaggle.** Kaggle clones the pushed commit, then trains, evaluates, quantizes and benchmarks one config on a T4. A config with `quantize: null` skips quantizing and benchmarking. First, log in once with `uv run kaggle auth login`, and upload `data/` as a private Kaggle Dataset named `lyrics-embedding-data`. Then commit and push to GitHub, and run:
 
 ```bash
 kaggle/push.sh exp01_lora_r16                                                  # start the GPU run
@@ -70,6 +70,12 @@ uv run python -m lyrics_embedding.evaluate --config configs/exp01_lora_r16.yaml
 
 ```bash
 uv run python -m lyrics_embedding.quantize --config configs/smoke.yaml
+```
+
+**Benchmark.** It runs each variant on the hardware it is meant for: fp32 and fp16 on the GPU, int8 on the CPU. It scores each one on the validation split with the evaluation code, and records its speed, memory and size. It also checks each variant's vectors for NaN and compares them with the fp32 vectors, and stores the song vectors as fp32, int8 and binary. It writes `results/<run>/benchmark.json`. Kaggle runs it after quantization.
+
+```bash
+uv run python -m lyrics_embedding.benchmark --config configs/smoke.yaml
 ```
 
 **Charts.** It redraws `results/figures/` from the run folders in seconds. Leave out `--runs` to draw every run.

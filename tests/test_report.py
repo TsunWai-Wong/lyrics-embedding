@@ -3,20 +3,24 @@
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from lyrics_embedding.report import (
     LossLog,
+    Tradeoff,
     draw_hit_at_k,
     draw_loss,
+    draw_quality_vs_latency,
     load_hits,
     load_losses,
+    load_tradeoffs,
 )
 
 
 @pytest.fixture
 def run_dirs(tmp_path: Path) -> list[Path]:
-    """Write a base run with only metrics, a trained run with both files, and an empty folder."""
+    """Write a base run with only metrics, a trained run with every file, and an empty folder."""
     base, trained, empty = tmp_path / "base", tmp_path / "trained", tmp_path / "empty"
     for run_dir, hit in [(base, {"1": 0.25, "2": 0.5}), (trained, {"1": 0.5, "2": 1})]:
         run_dir.mkdir()
@@ -25,6 +29,11 @@ def run_dirs(tmp_path: Path) -> list[Path]:
     (trained / "train_log.csv").write_text(
         "step,train_loss,val_loss\n1,0.9,\n2,0.7,1.2\n"
     )
+    variants = {
+        "fp32": {"request_ms": {"p50": 20.0, "p95": 30.0}, "metrics": {"mrr": 0.4}},
+        "int8": {"request_ms": {"p50": 80.0, "p95": 95.0}, "metrics": {"mrr": 0.38}},
+    }
+    (trained / "benchmark.json").write_text(json.dumps({"model_variants": variants}))
     empty.mkdir()
     return [base, trained, empty]
 
@@ -60,3 +69,19 @@ def test_draw_loss(run_dirs: list[Path]) -> None:
     figure = draw_loss(load_losses(run_dirs))
     labels = [line.get_label() for line in figure.axes[0].lines]
     assert labels == ["trained training", "trained validation"]
+
+
+def test_load_tradeoffs(run_dirs: list[Path]) -> None:
+    """Each variant's p50 latency and MRR are read, and runs without benchmark.json skipped."""
+    assert load_tradeoffs(run_dirs) == {
+        "trained": {"fp32": Tradeoff(20.0, 0.4), "int8": Tradeoff(80.0, 0.38)}
+    }
+
+
+def test_draw_quality_vs_latency(run_dirs: list[Path]) -> None:
+    """The chart has one colour per run and one labelled point per variant."""
+    axes = draw_quality_vs_latency(load_tradeoffs(run_dirs)).axes[0]
+    assert [points.get_label() for points in axes.collections] == ["trained"]
+    points = np.asarray(axes.collections[0].get_offsets())
+    assert points.tolist() == [[20.0, 0.4], [80.0, 0.38]]
+    assert [text.get_text() for text in axes.texts] == ["fp32", "int8"]

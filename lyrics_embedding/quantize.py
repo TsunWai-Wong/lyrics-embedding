@@ -77,6 +77,18 @@ def export_onnx(model: SentenceTransformer, path: Path) -> None:
     )
 
 
+def measure_size(path: Path) -> int:
+    """Return the total size of the files in a folder, in bytes.
+
+    Args:
+        path: The folder, such as a variant's.
+
+    Returns:
+        The size in bytes.
+    """
+    return sum(file.stat().st_size for file in path.rglob("*") if file.is_file())
+
+
 def main() -> None:
     """Write each variant of a run's model and print its size on disk.
 
@@ -86,10 +98,13 @@ def main() -> None:
     parser.add_argument("--config", type=Path, required=True)
     args = parser.parse_args()
     settings = load_settings(args.config)
+    if settings.quantize is None:
+        print(f"{settings.name} has no quantize settings, so it is not quantized.")
+        return
     source = settings.output_dir / settings.name / "merged" if settings.lora else None
     for variant in settings.quantize.model_variants:
         path = quantize_model(settings, source, variant)
-        print(f"{variant}: {_measure_size(path) / 1e6:.0f} MB in {path}")
+        print(f"{variant}: {measure_size(path) / 1e6:.0f} MB in {path}")
 
 
 def _save_int8(model: SentenceTransformer, path: Path) -> None:
@@ -100,11 +115,6 @@ def _save_int8(model: SentenceTransformer, path: Path) -> None:
         export_onnx(model, fp32_path)
         quantize_dynamic(fp32_path, path / "model.onnx", weight_type=QuantType.QInt8)
     model.tokenizer.save_pretrained(path)
-
-
-def _measure_size(path: Path) -> int:
-    """Return the total size of the files in a folder, in bytes."""
-    return sum(file.stat().st_size for file in path.rglob("*") if file.is_file())
 
 
 if __name__ == "__main__":

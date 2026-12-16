@@ -156,7 +156,7 @@ def encode_texts(
         batch_size: How many texts go through the model at once.
 
     Returns:
-        One row per text, in the order of `texts`.
+        One fp32 row per text, in the order of `texts`, whatever the model's format.
     """
     model.max_seq_length = max_length
 
@@ -164,7 +164,7 @@ def encode_texts(
         """Encode one batch and free the MPS cache."""
         vectors = model.encode(batch, normalize_embeddings=True)
         empty_cache(model)
-        return np.asarray(vectors)
+        return np.asarray(vectors, dtype=np.float32)
 
     return _encode_by_length(texts, batch_size, encode_batch)
 

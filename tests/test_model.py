@@ -63,3 +63,11 @@ def test_merged_model_gives_lora_vectors(
     assert _read_weight_names(tmp_path / "merged") == _read_weight_names(
         Path(settings.model.base)
     )
+
+
+def test_encode_texts_gives_fp32(tiny_settings: Settings) -> None:
+    """An fp16 model's vectors come back as fp32, so search never runs in fp16."""
+    model = load_model(tiny_settings, dtype="float16")
+    max_length = tiny_settings.model.document_max_length
+    vectors = encode_texts(model, ["a short text"], max_length, batch_size=1)
+    assert vectors.dtype == np.float32
