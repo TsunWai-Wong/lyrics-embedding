@@ -1,4 +1,4 @@
-"""Run one config on Kaggle: clone the repo at a commit, sync it with uv, train and evaluate.
+"""Run one config on Kaggle: clone the repo at a commit, sync it with uv, train, evaluate and quantize.
 
 `kaggle/push.sh` fills in the values at the bottom and saves the result as
 `kaggle/build/run.py`.
@@ -20,14 +20,14 @@ def main(
     working_dir: Path,
     repo_dir: Path,
 ) -> None:
-    """Train and evaluate one config, and write `outputs/` and `results/` to `working_dir`.
+    """Train, evaluate and quantize one config, and write `outputs/` and `results/` to `working_dir`.
 
     Args:
         run: The config's name, as in `configs/<run>.yaml`.
         commit: The git commit to run.
         repo_url: The repo to clone.
         encode_batch_size: `ENCODE_BATCH_SIZE` for this GPU.
-        cuda_alloc_conf: `PYTORCH_CUDA_ALLOC_CONF` for train and evaluate.
+        cuda_alloc_conf: `PYTORCH_CUDA_ALLOC_CONF` for every stage.
         input_dir: Where Kaggle attaches the datasets.
         working_dir: The folder Kaggle saves as the run's output.
         repo_dir: Where to clone the repo. It is outside `working_dir`, so the
@@ -53,7 +53,7 @@ def main(
     # Training pads each batch to a different length, which fragments GPU memory.
     os.environ["PYTORCH_CUDA_ALLOC_CONF"] = cuda_alloc_conf
     config = f"configs/{run}.yaml"
-    for stage in ["train", "evaluate"]:
+    for stage in ["train", "evaluate", "quantize"]:
         module = f"lyrics_embedding.{stage}"
         _run_command([*python, "-m", module, "--config", config], repo_dir)
 

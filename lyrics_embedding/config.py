@@ -7,6 +7,9 @@ import yaml
 from dotenv import dotenv_values
 from pydantic import BaseModel, ConfigDict, SecretStr
 
+type Dtype = Literal["float32", "bfloat16", "float16"]
+type Variant = Literal["fp32", "fp16", "int8"]
+
 
 class _Section(BaseModel):
     """Base for YAML sections: unknown keys and wrong types are errors."""
@@ -30,7 +33,7 @@ class ModelSettings(_Section):
     document_prefix: str
     query_max_length: int
     document_max_length: int
-    dtype: Literal["float32", "bfloat16", "float16"]
+    dtype: Dtype
 
 
 class LoraSettings(_Section):
@@ -78,7 +81,7 @@ class EvalSettings(_Section):
 class QuantizeSettings(_Section):
     """The model variants and song vector formats to benchmark."""
 
-    model_variants: list[Literal["fp32", "fp16", "int8"]]
+    model_variants: list[Variant]
     vector_formats: list[Literal["fp32", "int8", "binary"]]
 
 

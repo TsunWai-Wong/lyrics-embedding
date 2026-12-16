@@ -52,7 +52,7 @@ uv run python -m lyrics_embedding.evaluate --config configs/smoke.yaml
 uv run python -m lyrics_embedding.evaluate --config configs/baseline.yaml
 ```
 
-**Training on Kaggle.** Kaggle clones the pushed commit, then trains and evaluates one config on a T4. First, log in once with `uv run kaggle auth login`, and upload `data/` as a private Kaggle Dataset named `lyrics-embedding-data`. Then commit and push to GitHub, and run:
+**Training on Kaggle.** Kaggle clones the pushed commit, then trains, evaluates and quantizes one config on a T4. First, log in once with `uv run kaggle auth login`, and upload `data/` as a private Kaggle Dataset named `lyrics-embedding-data`. Then commit and push to GitHub, and run:
 
 ```bash
 kaggle/push.sh exp01_lora_r16                                                  # start the GPU run
@@ -64,6 +64,12 @@ kaggle/pull.sh exp01_lora_r16                                                  #
 
 ```bash
 uv run python -m lyrics_embedding.evaluate --config configs/exp01_lora_r16.yaml
+```
+
+**Quantization.** It writes the fp32, fp16 and int8 variants of a run's model to `outputs/<run>/<variant>/` and prints each one's size. Kaggle runs it after evaluation.
+
+```bash
+uv run python -m lyrics_embedding.quantize --config configs/smoke.yaml
 ```
 
 **Charts.** It redraws `results/figures/` from the run folders in seconds. Leave out `--runs` to draw every run.
