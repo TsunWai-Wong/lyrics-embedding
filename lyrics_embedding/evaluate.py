@@ -131,16 +131,24 @@ def main() -> None:
     parser.add_argument("--split", choices=["validation", "test"], default="validation")
     args = parser.parse_args()
     settings = load_settings(args.config)
+    commit = _read_commit()
     merged = settings.output_dir / settings.name / "merged" if settings.lora else None
     metrics = score_model(load_model(settings, merged), settings, args.split)
-    path = _save_metrics(settings, args.config, args.split, metrics)
+    path = _save_metrics(settings, args.config, commit, args.split, metrics)
     print(f"MRR {metrics.mrr:.3f}, nDCG {metrics.ndcg:.3f}. Wrote {path}")
 
 
 def _save_metrics(
-    settings: Settings, config_path: Path, split: ScoredSplit, metrics: Metrics
+    settings: Settings,
+    config_path: Path,
+    commit: str,
+    split: ScoredSplit,
+    metrics: Metrics,
 ) -> Path:
     """Write the run's config, git commit, split and metrics to a JSON file.
+
+    `commit` is read when the run starts, so a commit made during the run
+    isn't recorded.
 
     The validation result goes to `metrics.json` and the test result to
     `metrics_test.json`, so scoring the test split never overwrites it.
@@ -150,7 +158,7 @@ def _save_metrics(
     path.parent.mkdir(parents=True, exist_ok=True)
     record = {
         "config": yaml.safe_load(config_path.read_text()),
-        "commit": _read_commit(),
+        "commit": commit,
         "split": split,
         "metrics": asdict(metrics),
     }
