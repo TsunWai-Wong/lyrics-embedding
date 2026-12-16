@@ -311,12 +311,16 @@ def _encode(model: SentenceTransformer, texts: list[str], max_length: int) -> Te
 def _encode_songs(
     model: SentenceTransformer, songs: list[Song], max_length: int
 ) -> Tensor:
-    """Encode each song as the sum of its text vectors, normalized, keeping gradients."""
-    vectors = _encode(
-        model, [text for song in songs for text in song.texts], max_length
-    )
-    summed = vectors.view(len(songs), -1, vectors.shape[1]).sum(dim=1)
-    return F.normalize(summed, dim=1)
+    """Encode each song as the sum of its text vectors, normalized, keeping gradients.
+
+    Each text position is encoded in its own call, so summaries are not padded
+    to their lyric's length.
+    """
+    vectors = [
+        _encode(model, list(texts), max_length)
+        for texts in zip(*(song.texts for song in songs), strict=True)
+    ]
+    return F.normalize(torch.stack(vectors).sum(dim=0), dim=1)
 
 
 def _write_log(path: Path, rows: list[LogRow]) -> None:

@@ -14,6 +14,8 @@ Each of the 460 validation requests searches all 3,549 songs. hit@k is the share
 | `baseline_both` | lyric + summary | none | 27.6% | 60.4% | 76.3% | 0.393 | 0.509 |
 | `exp01_lora_r16` | lyric | LoRA r16, in-batch loss | 27.4% | 58.9% | 75.0% | 0.383 | 0.499 |
 | `exp02_pairs` | lyric | LoRA r16, in-batch + graded loss | 28.9% | 62.6% | 77.2% | 0.402 | 0.516 |
+| `exp03_both` | lyric + summary | LoRA r16, in-batch loss | 37.4% | 72.6% | 84.6% | 0.488 | 0.590 |
+| `exp04_both_pairs` | lyric + summary | LoRA r16, in-batch + graded loss | 37.4% | 75.0% | 85.4% | 0.495 | 0.597 |
 
 ![Validation hit@k for each run](results/figures/hit_at_k.png)
 
