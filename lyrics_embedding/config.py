@@ -124,3 +124,18 @@ def load_settings(config_path: Path, env_path: Path | None = None) -> Settings:
             "hf_token": env.get("HF_TOKEN") or None,
         }
     )
+
+
+def load_results_dir(env_path: Path | None = None) -> Path:
+    """Load `RESULTS_DIR` from `.env`, for tools that read every run, not one.
+
+    Args:
+        env_path: The `.env` file. None lets python-dotenv find the repo's `.env`.
+
+    Returns:
+        The folder with one subfolder per run.
+    """
+    results_dir = dotenv_values(env_path).get("RESULTS_DIR")
+    if not results_dir:
+        raise ValueError("RESULTS_DIR is not set in .env.")
+    return Path(results_dir)

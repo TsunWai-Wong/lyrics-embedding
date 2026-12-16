@@ -6,7 +6,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from lyrics_embedding.config import load_settings
+from lyrics_embedding.config import load_results_dir, load_settings
 
 
 @pytest.fixture
@@ -62,6 +62,19 @@ def test_rejects_unknown_key(
     path = _write_smoke_with(configs_dir, tmp_path, section, "lerning_rate", 0.1)
     with pytest.raises(ValidationError, match="lerning_rate"):
         load_settings(path, env_path)
+
+
+def test_load_results_dir(env_path: Path) -> None:
+    """RESULTS_DIR loads from `.env` alone, with no run config."""
+    assert load_results_dir(env_path) == Path("results")
+
+
+def test_rejects_missing_results_dir(tmp_path: Path) -> None:
+    """A `.env` without RESULTS_DIR fails."""
+    path = tmp_path / ".env"
+    path.write_text("DATA_DIR=data\n")
+    with pytest.raises(ValueError, match="RESULTS_DIR"):
+        load_results_dir(path)
 
 
 def test_rejects_wrong_type(configs_dir: Path, tmp_path: Path, env_path: Path) -> None:
