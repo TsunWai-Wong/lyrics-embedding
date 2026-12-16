@@ -101,6 +101,7 @@ GitHub ──git clone──► Kaggle run (T4 GPU) ◄── data/ as a private
   - `RESULTS_DIR`: where numbers go
   - `ENCODE_BATCH_SIZE`: how many texts to encode at once. It depends on the machine's memory, not on the run: 2 fits an 8 GB Mac.
   - `HF_TOKEN`: only needed for gated models
+  - `KAGGLE_USERNAME` and `KAGGLE_ENCODE_BATCH_SIZE`: read only by the [kaggle/](#kaggle) scripts, for the kernel ids and the T4's `ENCODE_BATCH_SIZE`
 - **.gitignore**: ignores `data/`, `outputs/`, `.env` and `kaggle/build/`, plus `.venv/` and the tool caches.
 
 ### configs/
@@ -242,20 +243,22 @@ This folder runs the stages on Kaggle's free GPU from your terminal, with the Ka
   - use a T4 GPU, with internet on
   - attach the data Dataset
 - **run_template.py**: the script Kaggle runs.
-  1. It clones the repo at an exact commit.
-  2. It installs uv and runs `uv sync --frozen`. This downloads Python 3.14 and the exact packages in `uv.lock`, instead of using the ones Kaggle preinstalls, so the run matches your Mac.
+  1. It clones the repo at an exact commit into `/tmp/repo`. That is outside `/kaggle/working/`, so the repo and its packages aren't saved as output.
+  2. It installs uv and runs `uv sync --frozen`. This downloads Python 3.14 and the exact packages in `uv.lock`, instead of using the ones Kaggle preinstalls, so the run matches your Mac. It stops if `torch.cuda.is_available()` is false.
   3. It runs train → evaluate → quantize → benchmark for one config, scoring the validation split.
   4. It writes into `/kaggle/working/`, using the same `outputs/` and `results/` layout as the repo.
-- **push.sh `<run>`**: writes the config name and the current git commit into `run_template.py`, saves the result as `kaggle/build/run.py`, and pushes it. A pushed script can't take command-line arguments, which is why this step exists. Commit and push to GitHub first.
-- **pull.sh `<run>`**: downloads the finished run's files back into `outputs/` and `results/`.
+- **push.sh `<run>`**: writes the config name and the current git commit into `run_template.py`, saves the result as `kaggle/build/run.py`, and pushes it. A pushed script can't take command-line arguments, which is why this step exists. Commit and push to GitHub first: it stops if you haven't.
+  - Each config gets its own kernel, such as `lyrics-embedding-exp01-lora-r16` (Kaggle ids can't hold underscores). `kaggle kernels output` only downloads a kernel's latest version, so with one shared kernel, pushing exp02 would hide exp01's files.
+- **pull.sh `<run>`**: downloads the finished run's files and replaces `outputs/<run>/` and `results/<run>/` with them. The Kaggle log stays in `kaggle/build/output/<run>/`.
 
 ```json
 {
-  "id": "<user>/lyrics-embedding-run",
-  "title": "lyrics-embedding-run",
+  "id": "<user>/<slug>",
+  "title": "<slug>",
   "code_file": "run.py",
   "language": "python",
   "kernel_type": "script",
+  "is_private": "true",
   "enable_gpu": "true",
   "enable_internet": "true",
   "machine_shape": "NvidiaTeslaT4",
@@ -266,12 +269,14 @@ This folder runs the stages on Kaggle's free GPU from your terminal, with the Ka
 A full run is three commands:
 
 ```bash
-kaggle/push.sh exp01_lora_r16                      # start the GPU run
-kaggle kernels status <user>/lyrics-embedding-run  # running, finished or failed
-kaggle/pull.sh exp01_lora_r16                      # bring the results home
+kaggle/push.sh exp01_lora_r16                                         # start the GPU run
+uv run kaggle kernels status <user>/lyrics-embedding-exp01-lora-r16  # running, finished or failed
+kaggle/pull.sh exp01_lora_r16                                         # bring the results home
 ```
 
 Kaggle notes:
+
+- **Log in once with `uv run kaggle auth login`.** Kaggle CLI 2 no longer reads `KAGGLE_USERNAME` and `KAGGLE_KEY`.
 
 - **Use the T4, not the P100.** vLLM needs compute capability 7.0 or higher, and the P100 is 6.0. `machine_shape` sets the T4 explicitly.
 - **The free tier has limits.** You get about 30 GPU hours a week, and one run can last about 12 hours.
