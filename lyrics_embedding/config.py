@@ -96,6 +96,7 @@ class Settings(BaseModel):
     data_dir: Path
     output_dir: Path
     results_dir: Path
+    encode_batch_size: int
     hf_token: SecretStr | None
 
 
@@ -117,6 +118,7 @@ def load_settings(config_path: Path, env_path: Path | None = None) -> Settings:
             "data_dir": env.get("DATA_DIR"),
             "output_dir": env.get("OUTPUT_DIR"),
             "results_dir": env.get("RESULTS_DIR"),
+            "encode_batch_size": env.get("ENCODE_BATCH_SIZE"),
             "hf_token": env.get("HF_TOKEN") or None,
         }
     )

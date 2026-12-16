@@ -1,0 +1,92 @@
+{
+  "config": {
+    "name": "smoke",
+    "data": {
+      "document_text": "lyric",
+      "use_variants": true,
+      "max_examples": 32
+    },
+    "model": {
+      "base": "google/embeddinggemma-2",
+      "query_prefix": "task: search result | query: ",
+      "document_prefix": "title: none | text: ",
+      "query_max_length": 48,
+      "document_max_length": 128,
+      "dtype": "float32"
+    },
+    "lora": {
+      "r": 4,
+      "alpha": 8,
+      "layers": "all"
+    },
+    "train": {
+      "epochs": 1,
+      "batch_size": 8,
+      "lr": 0.0002,
+      "temperature": 0.05,
+      "checkpoint_every_steps": 2
+    },
+    "pairs": {
+      "weight": 0.5,
+      "target_temperature": 0.15,
+      "score_weights": {
+        "semantic": 1.0,
+        "emotional": 1.0,
+        "thematic": 1.0
+      }
+    },
+    "eval": {
+      "max_k": 30
+    },
+    "quantize": {
+      "model_variants": [
+        "fp32",
+        "fp16",
+        "int8"
+      ],
+      "vector_formats": [
+        "fp32",
+        "int8",
+        "binary"
+      ]
+    }
+  },
+  "commit": "b3e53eb412a81f179a71e8f14a6804600d02a740-dirty",
+  "split": "validation",
+  "metrics": {
+    "hit": {
+      "1": 0.1875,
+      "2": 0.25,
+      "3": 0.25,
+      "4": 0.28125,
+      "5": 0.3125,
+      "6": 0.3125,
+      "7": 0.3125,
+      "8": 0.3125,
+      "9": 0.3125,
+      "10": 0.3125,
+      "11": 0.34375,
+      "12": 0.375,
+      "13": 0.40625,
+      "14": 0.40625,
+      "15": 0.4375,
+      "16": 0.46875,
+      "17": 0.46875,
+      "18": 0.5,
+      "19": 0.5,
+      "20": 0.5,
+      "21": 0.5,
+      "22": 0.5,
+      "23": 0.5,
+      "24": 0.5,
+      "25": 0.5,
+      "26": 0.53125,
+      "27": 0.53125,
+      "28": 0.5625,
+      "29": 0.5625,
+      "30": 0.5625
+    },
+    "mrr": 0.2528824162992238,
+    "ndcg": 0.3755910509444081
+  }
+}

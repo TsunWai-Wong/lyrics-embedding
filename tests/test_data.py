@@ -15,7 +15,7 @@ def settings(tmp_path: Path) -> Settings:
     repo = Path(__file__).parents[1]
     env_path = tmp_path / ".env"
     env_path.write_text(
-        f"DATA_DIR={repo / 'data'}\nOUTPUT_DIR=outputs\nRESULTS_DIR=results\n"
+        f"DATA_DIR={repo / 'data'}\nOUTPUT_DIR=outputs\nRESULTS_DIR=results\nENCODE_BATCH_SIZE=2\n"
     )
     return load_settings(repo / "configs" / "baseline.yaml", env_path)
 

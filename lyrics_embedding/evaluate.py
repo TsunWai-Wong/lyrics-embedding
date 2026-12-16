@@ -1,0 +1,166 @@
+"""Score a model: search all songs for every request of a split."""
+
+import argparse
+import json
+import subprocess
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Literal
+
+import numpy as np
+import yaml
+from numpy.typing import NDArray
+from sentence_transformers import SentenceTransformer
+
+from lyrics_embedding.config import Settings, load_settings
+from lyrics_embedding.data import Song, load_examples, load_songs
+from lyrics_embedding.model import encode_texts, load_model
+
+type ScoredSplit = Literal["validation", "test"]
+
+
+@dataclass(frozen=True)
+class Metrics:
+    """Search quality over a split's requests.
+
+    `hit` maps k to the share of requests whose song is in the top k.
+    `mrr` and `ndcg` use the whole ranking, with no cutoff.
+    """
+
+    hit: dict[int, float]
+    mrr: float
+    ndcg: float
+
+
+def rank_songs(
+    request_vectors: NDArray[np.float32],
+    song_vectors: NDArray[np.float32],
+    answers: NDArray[np.intp],
+) -> NDArray[np.intp]:
+    """Return where each request's song ranks among all songs, counted from 1.
+
+    Args:
+        request_vectors: One unit-length row per request.
+        song_vectors: One unit-length row per song.
+        answers: For each request, the row of its song in `song_vectors`.
+
+    Returns:
+        One rank per request.
+    """
+    scores = request_vectors @ song_vectors.T
+    answer_scores = scores[np.arange(len(answers)), answers]
+    return 1 + (scores > answer_scores[:, None]).sum(axis=1)
+
+
+def compute_metrics(ranks: NDArray[np.intp], max_k: int) -> Metrics:
+    """Compute hit@k for k = 1 to `max_k`, MRR and nDCG.
+
+    Each request has one right song, so nDCG is the mean of 1 / log2(rank + 1).
+
+    Args:
+        ranks: Where each request's song ranks, counted from 1.
+        max_k: The largest k for hit@k.
+
+    Returns:
+        The metrics.
+    """
+    return Metrics(
+        hit={k: float(np.mean(ranks <= k)) for k in range(1, max_k + 1)},
+        mrr=float(np.mean(1 / ranks)),
+        ndcg=float(np.mean(1 / np.log2(ranks + 1))),
+    )
+
+
+def encode_songs(
+    model: SentenceTransformer, songs: list[Song], max_length: int, batch_size: int
+) -> NDArray[np.float32]:
+    """Encode each song as the sum of its text vectors, normalized.
+
+    Args:
+        model: The embedding model.
+        songs: Songs that all have the same number of texts.
+        max_length: The most tokens read from each text.
+        batch_size: How many texts go through the model at once.
+
+    Returns:
+        One unit-length row per song.
+    """
+    texts = [text for song in songs for text in song.texts]
+    vectors = encode_texts(model, texts, max_length, batch_size)
+    summed = vectors.reshape(len(songs), -1, vectors.shape[1]).sum(axis=1)
+    return summed / np.linalg.norm(summed, axis=1, keepdims=True)
+
+
+def score_model(
+    model: SentenceTransformer, settings: Settings, split: ScoredSplit
+) -> Metrics:
+    """Search all songs, corpus included, for every request of a split.
+
+    Args:
+        model: The embedding model.
+        settings: The run's settings.
+        split: The split whose requests are scored.
+
+    Returns:
+        The split's metrics.
+    """
+    songs = list(load_songs(settings).values())
+    examples = load_examples(settings, split)
+    song_vectors = encode_songs(
+        model, songs, settings.model.document_max_length, settings.encode_batch_size
+    )
+    request_vectors = encode_texts(
+        model,
+        [example.request for example in examples],
+        settings.model.query_max_length,
+        settings.encode_batch_size,
+    )
+    rows = {song.song_id: row for row, song in enumerate(songs)}
+    answers = np.array([rows[example.song_id] for example in examples])
+    ranks = rank_songs(request_vectors, song_vectors, answers)
+    return compute_metrics(ranks, settings.eval.max_k)
+
+
+def main() -> None:
+    """Score a run's model on a split and write its metrics file."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--split", choices=["validation", "test"], default="validation")
+    args = parser.parse_args()
+    settings = load_settings(args.config)
+    metrics = score_model(load_model(settings), settings, args.split)
+    path = _save_metrics(settings, args.config, args.split, metrics)
+    print(f"MRR {metrics.mrr:.3f}, nDCG {metrics.ndcg:.3f}. Wrote {path}")
+
+
+def _save_metrics(
+    settings: Settings, config_path: Path, split: ScoredSplit, metrics: Metrics
+) -> Path:
+    """Write the run's config, git commit, split and metrics to a JSON file.
+
+    The validation result goes to `metrics.json` and the test result to
+    `metrics_test.json`, so scoring the test split never overwrites it.
+    """
+    name = "metrics.json" if split == "validation" else f"metrics_{split}.json"
+    path = settings.results_dir / settings.name / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    record = {
+        "config": yaml.safe_load(config_path.read_text()),
+        "commit": _read_commit(),
+        "split": split,
+        "metrics": asdict(metrics),
+    }
+    path.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n")
+    return path
+
+
+def _read_commit() -> str:
+    """Return the current git commit, ending in `-dirty` if tracked files changed."""
+    command = ["git", "describe", "--always", "--dirty", "--abbrev=40"]
+    return subprocess.run(
+        command, capture_output=True, text=True, check=True
+    ).stdout.strip()
+
+
+if __name__ == "__main__":
+    main()

@@ -26,6 +26,7 @@ lyrics-embedding/
 ├── configs/
 │   ├── smoke.yaml
 │   ├── baseline.yaml
+│   ├── baseline_both.yaml
 │   ├── exp01_lora_r16.yaml
 │   └── exp02_pairs.yaml
 │
@@ -98,6 +99,7 @@ GitHub ──git clone──► Kaggle run (T4 GPU) ◄── data/ as a private
   - `DATA_DIR`: where `combined.jsonl` and `pairs.jsonl` are
   - `OUTPUT_DIR`: where models go
   - `RESULTS_DIR`: where numbers go
+  - `ENCODE_BATCH_SIZE`: how many texts to encode at once. It depends on the machine's memory, not on the run: 2 fits an 8 GB Mac.
   - `HF_TOKEN`: only needed for gated models
 - **.gitignore**: ignores `data/`, `outputs/`, `.env` and `kaggle/build/`, plus `.venv/` and the tool caches.
 
@@ -107,6 +109,7 @@ There is one YAML file per experiment. Every tunable value lives here, and the c
 
 - **smoke.yaml**: the real model, 32 examples, one epoch and short text limits. It runs on your Mac (CPU or MPS) and catches bugs before you spend GPU hours. Because it uses the same model as the real runs, it tests the same code.
 - **baseline.yaml**: the base model with no training. Its score is the baseline that every later run must beat.
+- **baseline_both.yaml**: the same, with `document_text: both`.
 - **exp01_lora_r16.yaml**: the first real experiment, with the in-batch loss only.
 - **exp02_pairs.yaml**: the same, with the graded loss from `pairs.jsonl` added.
 
@@ -140,7 +143,7 @@ pairs:
   target_temperature: 0.15
   score_weights: {semantic: 1.0, emotional: 1.0, thematic: 1.0}
 eval:
-  max_k: 20
+  max_k: 30
 quantize:
   model_variants: [fp32, fp16, int8]
   vector_formats: [fp32, int8, binary]
@@ -153,6 +156,7 @@ quantize:
 - `data.max_examples` caps the number of examples. Only `smoke.yaml` sets it; every other run sets `null`.
 - A run that doesn't train, such as `baseline.yaml`, sets `lora`, `train` and `pairs` to `null`.
 - Requests and songs have separate length limits, because a request is a short line and a lyric can run to 1,340 characters. Measured with the real tokenizer, prefix included, requests reach 43 tokens and lyrics 1,066, so real runs set 48 and 1,088 and cut nothing.
+- `eval.max_k` is 30. pop-can's decider judges the top 30 songs it retrieves, so hit@30 says whether the right song reaches it. hit@15, which pop-can's LoRA experiments report, is on the same curve. MRR and nDCG use the whole ranking, so they need no k.
 - `lora.layers` sets which layers get LoRA: `all`, or a number counted from the top. pop-can's earlier runs trained only the top 8 of 24.
 
 ### data/
@@ -200,7 +204,7 @@ uv run python -m lyrics_embedding.train --config configs/exp01_lora_r16.yaml
 | `data.py` | — | `data/combined.jsonl`, `data/pairs.jsonl` | nothing: helpers that return each split's requests, songs and pairs, with the prefixes added |
 | `model.py` | — | — | helpers: load the base model, add LoRA, merge LoRA, save |
 | `train.py` | 1 | the training split of both files, and the validation split to pick the checkpoint | checkpoints and the merged model in `outputs/<run>/`, `results/<run>/train_log.csv` |
-| `evaluate.py` | 2 | a model, the validation requests (test only in the final run) and all 3,549 songs | `results/<run>/metrics.json` (hit@k for k = 1–20, MRR, nDCG) |
+| `evaluate.py` | 2 | a model, the validation requests (test only in the final run) and all 3,549 songs | `results/<run>/metrics.json` (hit@k for k = 1–30, MRR, nDCG) |
 | `quantize.py` | 3 | the merged model | the three model variants (see [Number formats](#number-formats)) in `outputs/<run>/` |
 | `benchmark.py` | 4 | each variant | `results/<run>/benchmark.json` (speed, memory, size and quality per variant) |
 | `report.py` | 5 | everything in `results/` | charts in `results/figures/` |
@@ -446,7 +450,7 @@ Four charts worth having:
 
 1. Training and validation loss over steps: did it learn, and when does it start to overfit?
    - Data: `train_log.csv`. File: `figures/loss.png`.
-2. hit@k for k = 1–20, one line per model.
+2. hit@k for k = 1–30, one line per model.
    - Data: `metrics.json`. File: `figures/hit_at_k.png`.
 3. Quality vs latency, one point per quantized variant. This is the quantization tradeoff in one picture.
    - Data: `benchmark.json`. File: `figures/quality_vs_latency.png`.

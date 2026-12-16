@@ -20,7 +20,7 @@ def env_path(tmp_path: Path) -> Path:
     """Write a `.env` file for the tests and return its path."""
     path = tmp_path / ".env"
     path.write_text(
-        "DATA_DIR=data\nOUTPUT_DIR=outputs\nRESULTS_DIR=results\nHF_TOKEN=\n"
+        "DATA_DIR=data\nOUTPUT_DIR=outputs\nRESULTS_DIR=results\nENCODE_BATCH_SIZE=2\nHF_TOKEN=\n"
     )
     return path
 
