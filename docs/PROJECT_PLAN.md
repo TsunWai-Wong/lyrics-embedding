@@ -132,6 +132,7 @@ lora:
   r: 16
   alpha: 32
   layers: all
+  modules: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
 train:
   epochs: 3
   batch_size: 16
@@ -158,6 +159,7 @@ quantize:
 - Requests and songs have separate length limits, because a request is a short line and a lyric can run to 1,340 characters. Measured with the real tokenizer, prefix included, requests reach 43 tokens and lyrics 1,066, so real runs set 48 and 1,088 and cut nothing.
 - `eval.max_k` is 30. pop-can's decider judges the top 30 songs it retrieves, so hit@30 says whether the right song reaches it. hit@15, which pop-can's LoRA experiments report, is on the same curve. MRR and nDCG use the whole ranking, so they need no k.
 - `lora.layers` sets which layers get LoRA: `all`, or a number counted from the top. pop-can's earlier runs trained only the top 8 of 24.
+- `lora.modules` names the modules in each chosen layer that get LoRA: the attention projections (`q_proj`, `k_proj`, `v_proj`, `o_proj`) and the MLP (`gate_proj`, `up_proj`, `down_proj`). Only the text model gets LoRA, even though the vision and audio parts have modules with the same names.
 
 ### data/
 

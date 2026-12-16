@@ -34,11 +34,12 @@ class ModelSettings(_Section):
 
 
 class LoraSettings(_Section):
-    """The LoRA adapter's shape."""
+    """The LoRA adapter's shape and the text-model modules it goes on."""
 
     r: int
     alpha: int
     layers: Literal["all"] | int
+    modules: list[str]
 
 
 class TrainSettings(_Section):

@@ -1,11 +1,16 @@
-"""Load the embedding model and turn texts into vectors."""
+"""Load the embedding model, add and merge LoRA, save it, and turn texts into vectors."""
+
+from pathlib import Path
+from typing import Literal
 
 import numpy as np
 import torch
 from numpy.typing import NDArray
+from peft import LoraConfig, PeftModel, get_peft_model
 from sentence_transformers import SentenceTransformer
+from sentence_transformers.base.modules.transformer import Transformer
 
-from lyrics_embedding.config import Settings
+from lyrics_embedding.config import LoraSettings, Settings
 
 
 def load_model(settings: Settings) -> SentenceTransformer:
@@ -23,6 +28,50 @@ def load_model(settings: Settings) -> SentenceTransformer:
         model_kwargs={"dtype": getattr(torch, settings.model.dtype)},
         token=token,
     )
+
+
+def add_lora(model: SentenceTransformer, lora: LoraSettings) -> None:
+    """Add LoRA to the text model's layers and freeze every other weight.
+
+    Args:
+        model: The model. It is changed in place.
+        lora: The run's `lora` settings.
+    """
+    transformer = _get_transformer(model)
+    num_layers = transformer.model.config.get_text_config().num_hidden_layers
+    layers = "|".join(str(i) for i in _select_layers(num_layers, lora.layers))
+    modules = "|".join(lora.modules)
+    # Name the text model: the vision and audio parts have modules with the same names.
+    target = rf"language_model\.layers\.({layers})\.\w+\.({modules})"
+    peft_model = get_peft_model(
+        transformer.model,
+        LoraConfig(r=lora.r, lora_alpha=lora.alpha, target_modules=target),
+    )
+    peft_model.print_trainable_parameters()
+    # sentence-transformers types this as PreTrainedModel, but runs a PeftModel the same way.
+    transformer.model = peft_model  # type: ignore[assignment]
+
+
+def merge_lora(model: SentenceTransformer) -> None:
+    """Fold the LoRA weights into the base weights and remove the LoRA layers.
+
+    Args:
+        model: A model that `add_lora` changed. It is changed in place.
+    """
+    transformer = _get_transformer(model)
+    if not isinstance(transformer.model, PeftModel):
+        raise TypeError("The model has no LoRA to merge.")
+    transformer.model = transformer.model.merge_and_unload()
+
+
+def save_model(model: SentenceTransformer, path: Path) -> None:
+    """Save the model with the base model's config, weight names, and vision and audio parts.
+
+    Args:
+        model: The model, merged if it had LoRA.
+        path: The folder to write.
+    """
+    model.save(str(path))
 
 
 def encode_texts(
@@ -52,3 +101,32 @@ def encode_texts(
         if model.device.type == "mps":
             torch.mps.empty_cache()
     return np.concatenate(batches)[np.argsort(order)]
+
+
+def _get_transformer(model: SentenceTransformer) -> Transformer:
+    """Return the module that holds the Hugging Face model."""
+    transformer = model[0]
+    if not isinstance(transformer, Transformer):
+        raise TypeError(
+            f"Expected a Transformer module first, got {type(transformer).__name__}."
+        )
+    return transformer
+
+
+def _select_layers(num_layers: int, layers: Literal["all"] | int) -> range:
+    """Return the indexes of the layers that get LoRA.
+
+    Args:
+        num_layers: How many layers the text model has.
+        layers: `lora.layers`: `all`, or how many layers to take from the top.
+
+    Returns:
+        The layer indexes.
+    """
+    if layers == "all":
+        return range(num_layers)
+    if not 1 <= layers <= num_layers:
+        raise ValueError(
+            f"lora.layers must be 'all' or 1 to {num_layers}, not {layers}."
+        )
+    return range(num_layers - layers, num_layers)
