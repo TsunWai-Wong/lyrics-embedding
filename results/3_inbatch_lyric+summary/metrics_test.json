@@ -1,0 +1,117 @@
+{
+  "config": {
+    "name": "3_inbatch_lyric+summary",
+    "data": {
+      "document_text": "both",
+      "use_variants": true,
+      "max_examples": null
+    },
+    "model": {
+      "base": "google/embeddinggemma-2",
+      "query_prefix": "task: search result | query: ",
+      "document_prefix": "title: none | text: ",
+      "query_max_length": 48,
+      "document_max_length": 1088,
+      "dtype": "float32"
+    },
+    "lora": {
+      "r": 16,
+      "alpha": 32,
+      "layers": "all",
+      "modules": [
+        "q_proj",
+        "k_proj",
+        "v_proj",
+        "o_proj",
+        "gate_proj",
+        "up_proj",
+        "down_proj"
+      ]
+    },
+    "train": {
+      "epochs": 3,
+      "batch_size": 24,
+      "lr": 0.0002,
+      "temperature": 0.05,
+      "checkpoint_every_steps": 37,
+      "seed": 0
+    },
+    "pairs": {
+      "weight": 0.0,
+      "target_temperature": 0.15,
+      "score_weights": {
+        "semantic": 1.0,
+        "emotional": 1.0,
+        "thematic": 1.0
+      }
+    },
+    "eval": {
+      "max_k": 30
+    },
+    "quantize": {
+      "model_variants": [
+        "fp32",
+        "fp16",
+        "int8"
+      ],
+      "vector_formats": [
+        "fp32",
+        "int8",
+        "binary"
+      ]
+    },
+    "serve": {
+      "num_examples": 8,
+      "min_cosine": 0.999,
+      "timeout": 60.0,
+      "concurrency_levels": [
+        1,
+        2,
+        4,
+        8,
+        16,
+        32,
+        64
+      ],
+      "requests_per_level": 460
+    }
+  },
+  "commit": "3ec1a497c754d1aabf5b8d053bdc20858c6699df",
+  "split": "test",
+  "metrics": {
+    "hit": {
+      "1": 0.47,
+      "2": 0.5875,
+      "3": 0.6275,
+      "4": 0.67,
+      "5": 0.685,
+      "6": 0.6975,
+      "7": 0.7075,
+      "8": 0.73,
+      "9": 0.7475,
+      "10": 0.7575,
+      "11": 0.7675,
+      "12": 0.7775,
+      "13": 0.8,
+      "14": 0.815,
+      "15": 0.82,
+      "16": 0.83,
+      "17": 0.8325,
+      "18": 0.835,
+      "19": 0.8375,
+      "20": 0.84,
+      "21": 0.845,
+      "22": 0.85,
+      "23": 0.8525,
+      "24": 0.855,
+      "25": 0.86,
+      "26": 0.8625,
+      "27": 0.8625,
+      "28": 0.865,
+      "29": 0.87,
+      "30": 0.875
+    },
+    "mrr": 0.5741774987744218,
+    "ndcg": 0.6594758978220474
+  }
+}

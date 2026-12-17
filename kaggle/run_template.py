@@ -1,4 +1,4 @@
-"""Run one config on Kaggle: clone the repo at a commit, sync it with uv, then train or serve.
+"""Run one config on Kaggle: clone the repo at a commit, sync it with uv, then train, test or serve.
 
 `kaggle/push.sh` fills in the values at the bottom and saves the result as
 `kaggle/build/run.py`.
@@ -29,18 +29,19 @@ def main(
     working_dir: Path,
     repo_dir: Path,
 ) -> None:
-    """Train or serve one config.
+    """Train, test or serve one config.
 
     `train` trains, evaluates, quantizes and benchmarks, and writes `outputs/`
-    and `results/` to `working_dir`. `serve` serves the merged model of an
-    attached training run, checks its vectors with `serving/client.py`, and
+    and `results/` to `working_dir`. `test` scores the merged model of an
+    attached training run on the test split, which writes `results/`. `serve`
+    serves that model, checks its vectors with `serving/client.py`, and
     load-tests it with `serving/load_test.py`, which writes `results/`.
 
     Args:
         run: The config's name, as in `configs/<run>.yaml`.
         commit: The git commit to run.
         repo_url: The repo to clone.
-        mode: `train` or `serve`.
+        mode: `train`, `test` or `serve`.
         encode_batch_size: `ENCODE_BATCH_SIZE` for this GPU.
         cuda_alloc_conf: `PYTORCH_CUDA_ALLOC_CONF` for the training stages.
         server_url: Where vLLM listens.
@@ -56,8 +57,8 @@ def main(
     _run_command(["git", "clone", repo_url, str(repo_dir)])
     _run_command(["git", "checkout", commit], repo_dir)
     data_dir = next(input_dir.rglob("combined.jsonl")).parent
-    # A served model stays out of `working_dir`, so Kaggle doesn't save it again.
-    output_dir = repo_dir / "outputs" if mode == "serve" else working_dir / "outputs"
+    # An attached model stays out of `working_dir`, so Kaggle doesn't save it again.
+    output_dir = repo_dir / "outputs" if mode != "train" else working_dir / "outputs"
     (repo_dir / ".env").write_text(
         f"DATA_DIR={data_dir}\n"
         f"OUTPUT_DIR={output_dir}\n"
@@ -75,11 +76,18 @@ def main(
     _run_command([*python, "-c", check], repo_dir)
     config = f"configs/{run}.yaml"
 
-    if mode == "serve":
+    if mode != "train":
         merged = output_dir / run / "merged"
         merged.parent.mkdir(parents=True)
         # The training run may have saved it under an older name for the run.
         merged.symlink_to(next(input_dir.rglob("merged")))
+
+    if mode == "test":
+        evaluate = [*python, "-m", "lyrics_embedding.evaluate", "--config", config]
+        _run_command([*evaluate, "--split", "test"], repo_dir)
+        return
+
+    if mode == "serve":
         _run_command([*uv, "sync", "--frozen", "--project", "serving"], repo_dir)
         serve = ["serving/serve.sh", run]
         serve += ["--gpu-memory-utilization", str(gpu_memory_utilization)]

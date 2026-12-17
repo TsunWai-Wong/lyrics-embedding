@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Start a T4 run of the current commit on Kaggle: kaggle/push.sh <run> [serve [<kernel>]]
+# Start a T4 run of the current commit on Kaggle: kaggle/push.sh <run> [test|serve [<kernel>]]
 # Each config gets its own kernel, so runs of different configs never mix.
-# With serve, a separate kernel serves the merged model that <kernel> trained and
-# checks its vectors. <kernel> defaults to the run's own training kernel.
+# With test or serve, a separate kernel scores the merged model that <kernel> trained
+# on the test split, or serves it and checks its vectors. <kernel> defaults to the
+# run's own training kernel.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-run=${1:?usage: kaggle/push.sh <run> [serve [<kernel>]]}
+run=${1:?usage: kaggle/push.sh <run> [test|serve [<kernel>]]}
 mode=${2:-train}
 set -a; source .env; set +a
 
@@ -22,11 +23,11 @@ fi
 
 slug=lyrics-embedding-${run//[_+]/-}
 sources=
-if [[ $mode == serve ]]; then
+if [[ $mode == test || $mode == serve ]]; then
   sources="\"$KAGGLE_USERNAME/${3:-$slug}\""
-  slug=$slug-serve
+  slug=$slug-$mode
 elif [[ $mode != train ]]; then
-  echo "The mode must be train or serve, not $mode." >&2; exit 1
+  echo "The mode must be train, test or serve, not $mode." >&2; exit 1
 fi
 mkdir -p kaggle/build
 sed -e "s|__RUN__|$run|" -e "s|__COMMIT__|$commit|" -e "s|__MODE__|$mode|" \

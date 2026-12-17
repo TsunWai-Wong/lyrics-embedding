@@ -25,6 +25,17 @@ Each run is named `<number>_<training>_<song text>`. `baseline` is the base mode
 
 Validation loss is measured every 37 steps and after the last step. The checkpoint with the lowest validation loss is the one merged. The `inbatch+graded` runs add half the graded loss to their total, so their curves sit higher than the `inbatch` runs': compare their shapes, not their levels.
 
+### Final test
+
+The final model was picked on the validation split alone. `4_inbatch+graded_lyric+summary` scores 0.006 MRR more than `3_inbatch_lyric+summary`, but a gap under 0.02 counts as no difference, so the simpler run, without the graded loss, wins. `3_inbatch_lyric+summary` was then scored once on the 400 test requests, each searching all 3,549 songs. Nothing was tuned after that.
+
+| Split | Requests | hit@1 | hit@10 | hit@30 | MRR | nDCG |
+|---|---|---|---|---|---|---|
+| validation | 460 | 37.8% | 71.3% | 84.6% | 0.489 | 0.591 |
+| test | 400 | 47.0% | 75.8% | 87.5% | 0.574 | 0.659 |
+
+The test score is higher on every metric. The two splits were built in different ways. The validation requests come from pop-can's evaluation set. The test requests were written for this dataset from each song's lyric, and only for songs with no near-copy or same-title version in the catalog. So the test is likely easier, and the two numbers shouldn't be compared directly. Compare models on the same split.
+
 ### Quantization
 
 `3_inbatch_lyric+summary` is the model to serve. Each variant runs on the hardware it is meant for and is scored on the validation split. Request latency is the median time to encode one request on its own. Lowest cosine is the worst match between a variant's vector and the fp32 vector for the same text.
@@ -114,10 +125,12 @@ kaggle/pull.sh 1_inbatch_lyric                                                 #
 
 Kaggle names hold only letters, numbers and hyphens, so the kernel's name turns each `_` and `+` in the run's name into `-`.
 
-**Evaluation.** It scores the validation split unless it is given `--split test`. Score the test split only once, for the final model.
+**Evaluation.** It scores the validation split unless it is given `--split test`. Score the test split only once, for the final model. On Kaggle, `test` scores the model an earlier Kaggle run trained, such as run 3's from its old kernel name, and writes `results/<run>/metrics_test.json`. `pull.sh` doesn't fetch it: download the kernel's output and copy that file home.
 
 ```bash
 uv run python -m lyrics_embedding.evaluate --config configs/1_inbatch_lyric.yaml
+kaggle/push.sh 3_inbatch_lyric+summary test lyrics-embedding-exp03-both         # test split, on a T4
+uv run kaggle kernels output <kaggle-user>/lyrics-embedding-3-inbatch-lyric-summary-test -p kaggle/build/output/3_inbatch_lyric+summary-test
 ```
 
 **Quantization.** It writes the fp32, fp16 and int8 variants of a run's model to `outputs/<run>/<variant>/` and prints each one's size. Kaggle runs it after evaluation.
