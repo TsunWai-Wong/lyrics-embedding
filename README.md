@@ -104,7 +104,7 @@ uv run python -m lyrics_embedding.quantize --config configs/smoke.yaml
 uv run python -m lyrics_embedding.benchmark --config configs/smoke.yaml
 ```
 
-**Serving.** `serving/serve.sh` serves a run's merged model through vLLM's `/v1/embeddings` endpoint, and Ctrl+C stops it. `serving.client` checks that the served vectors match the ones `evaluate.py` makes, and needs `SERVER_URL` in `.env`. vLLM needs Linux and an NVIDIA GPU, so from the Mac, run the check on Kaggle with `serve`. That serves the model an earlier Kaggle run trained, such as run 3's from its old kernel name, and prints the check in the kernel's log.
+**Serving.** `serving/serve.sh` serves a run's merged model in fp16 through vLLM's `/v1/embeddings` endpoint, and Ctrl+C stops it. fp32 needs more GPU shared memory than the T4 has. `serving.client` checks that the served vectors match the ones `evaluate.py` makes, and needs `SERVER_URL` in `.env`. vLLM needs Linux and an NVIDIA GPU, so from the Mac, run the check on Kaggle with `serve`. That serves the model an earlier Kaggle run trained, such as run 3's from its old kernel name, and prints the check in the kernel's log.
 
 ```bash
 serving/serve.sh 3_inbatch_lyric+summary                                         # Linux GPU only

@@ -304,7 +304,7 @@ Kaggle notes:
   - Keep the repo public, so `git clone` needs no token.
   - `google/embeddinggemma-2` isn't gated on Hugging Face, so it needs no token.
   - The older `google/embeddinggemma-300m` is gated. Either add `HF_TOKEN` once in the web UI, or attach the Kaggle Models copy with `model_sources` and load it from `/kaggle/input/`.
-- **Use fp32 on the T4.** [Number formats](#number-formats) explains why.
+- **Train in fp32 on the T4.** [Number formats](#number-formats) explains why.
 
 ### serving/
 
@@ -316,11 +316,11 @@ This folder serves the finetuned model through vLLM's OpenAI-compatible `/v1/emb
 
   ```bash
   uv run --frozen --project serving vllm serve $OUTPUT_DIR/<run>/merged \
-    --served-model-name <run> --runner pooling --dtype float32 \
+    --served-model-name <run> --runner pooling --dtype float16 \
     --limit-mm-per-prompt '{"image": 0, "audio": 0, "video": 0}'
   ```
 
-  - `--dtype float32` because of the overflow problem.
+  - `--dtype float16` because vLLM can't run this model in fp32 on a T4. Its Triton attention kernel needs 66,560 bytes of shared memory for the 512-wide heads in fp32, and the T4 has 65,536. fp16 halves that, and the T4 has no bf16. The overflow problem doesn't show up: the benchmark found no NaN and the same MRR in fp16, and `client.py` still checks every served vector against the fp32 model.
   - `--limit-mm-per-prompt` skips the vision and audio parts, which lyrics don't need. vLLM then loads only the 271M-number text model, which saves up to 64% of GPU memory. vLLM 0.35 reads it as JSON; the older `image=0,...` form fails.
   - `--served-model-name` makes the run's name the `model` that requests ask for.
 - **client.py**: `uv run python -m serving.client --config configs/<run>.yaml` checks that the server's vectors match the ones `evaluate.py` makes. It runs in the main environment and needs `SERVER_URL` in `.env`.
@@ -335,7 +335,7 @@ What vLLM's support for EmbeddingGemma 2 means for this project:
 - **vLLM can't serve LoRA adapters for this model yet.** That support is still an open pull request. So serving the merged model, with the LoRA folded into the base by `model.py`, is required, not just simpler.
 - **`model.py` must save the merged model in the same format as `google/embeddinggemma-2`:** the same config, the same weight names, and the vision and audio parts still included. vLLM then loads it exactly like the original, and `--limit-mm-per-prompt` skips the unused parts at load time. The merged folder has no `preprocessor_config.json` or `tokenizer.model`, because transformers 5.27 writes their contents to `processor_config.json` and `tokenizer.json`. transformers 5.25.1, which vLLM 0.35 locks, loads the config, tokenizer and processor from those files, so nothing needs copying from the base model.
 - **The model expects a text prefix, and vLLM doesn't add it.** EmbeddingGemma 2 was trained with a short prefix on every text: `task: search result | query: ` before a query, and `title: <title> | text: ` before a document, with `none` when there is no title. The client must send them. Training, `evaluate.py` and `client.py` must use the same prefixes, which is why they live in the config. Putting the song's title in place of `none` is an experiment worth trying.
-- **vLLM tested this model on an A100 and an H200, not a T4.** The first serving run on Kaggle is also the first check that it works on the T4.
+- **vLLM tested this model on an A100 and an H200, not a T4.** The first serving run on Kaggle found that fp32 doesn't fit on the T4, so it serves fp16.
 
 vLLM needs an NVIDIA GPU, so it won't run on the Mac. Test it on Kaggle with `kaggle/push.sh <run> serve`, which serves a model trained by an earlier run, without training it again (see [kaggle/](#kaggle)). The run syncs the serving environment and starts `serve.sh` in the background. It waits for `/health`, runs `client.py` against localhost, then stops the server, even if the check fails. vLLM gets half the T4's memory (`--gpu-memory-utilization 0.5`), so the reference model in `client.py` fits beside it. If vLLM gives trouble, Hugging Face's Text Embeddings Inference is an alternative built only for embeddings.
 
@@ -428,7 +428,7 @@ Underflow is the opposite problem: tiny numbers round to 0. It matters when trai
 | `evaluate.py` | fp32 | This is the reference score. Every other variant is compared against it. |
 | `quantize.py` | fp32, fp16, int8 | The three model variants below. |
 | `benchmark.py` | each variant on the hardware it's meant for | fp32 and fp16 on the T4, int8 on the CPU. |
-| Serving with vLLM on the T4 | fp32 (`--dtype float32`) | The same overflow problem as training. |
+| Serving with vLLM on the T4 | fp16 (`--dtype float16`) | vLLM's attention runs out of shared memory in fp32 on the T4. `client.py` checks the vectors against fp32. |
 | Stored song vectors | fp32, plus int8 and binary in the benchmark | Shows how much index size you save and how much hit@k you lose. |
 
 Set `model.dtype` in the config. Don't choose the format with `torch.cuda.is_bf16_supported()`: on recent PyTorch it can say yes on a T4, because PyTorch can emulate bf16 there, slowly.
