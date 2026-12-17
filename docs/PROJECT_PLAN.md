@@ -274,7 +274,7 @@ This folder runs the stages on Kaggle's free GPU from your terminal, with the Ka
   "enable_internet": "true",
   "machine_shape": "NvidiaTeslaT4",
   "dataset_sources": ["<user>/lyrics-embedding-data"],
-  "kernel_sources": [<sources>]
+  "kernel_sources": []
 }
 ```
 

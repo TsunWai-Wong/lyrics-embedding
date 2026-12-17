@@ -33,7 +33,8 @@ sed -e "s|__RUN__|$run|" -e "s|__COMMIT__|$commit|" -e "s|__MODE__|$mode|" \
   -e "s|__REPO_URL__|$(git remote get-url origin)|" \
   -e "s|__ENCODE_BATCH_SIZE__|$KAGGLE_ENCODE_BATCH_SIZE|" \
   kaggle/run_template.py > kaggle/build/run.py
-sed -e "s|<user>|$KAGGLE_USERNAME|g" -e "s|<slug>|$slug|g" -e "s|<sources>|$sources|" \
+sed -e "s|<user>|$KAGGLE_USERNAME|g" -e "s|<slug>|$slug|g" \
+  -e "s|\"kernel_sources\": \[\]|\"kernel_sources\": [$sources]|" \
   kaggle/kernel-metadata.json > kaggle/build/kernel-metadata.json
 uv run kaggle kernels push -p kaggle/build
 echo "Check it with: uv run kaggle kernels status $KAGGLE_USERNAME/$slug"
