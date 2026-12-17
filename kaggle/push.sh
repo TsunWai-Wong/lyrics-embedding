@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# Start a T4 run of the current commit on Kaggle: kaggle/push.sh <run>
+# Start a T4 run of the current commit on Kaggle: kaggle/push.sh <run> [serve [<kernel>]]
 # Each config gets its own kernel, so runs of different configs never mix.
+# With serve, a separate kernel serves the merged model that <kernel> trained and
+# checks its vectors. <kernel> defaults to the run's own training kernel.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-run=${1:?usage: kaggle/push.sh <run>}
+run=${1:?usage: kaggle/push.sh <run> [serve [<kernel>]]}
+mode=${2:-train}
 set -a; source .env; set +a
 
 if [[ ! -f configs/$run.yaml ]]; then
@@ -18,12 +21,19 @@ if [[ -z $(git branch -r --contains "$commit") ]]; then
 fi
 
 slug=lyrics-embedding-${run//[_+]/-}
+sources=
+if [[ $mode == serve ]]; then
+  sources="\"$KAGGLE_USERNAME/${3:-$slug}\""
+  slug=$slug-serve
+elif [[ $mode != train ]]; then
+  echo "The mode must be train or serve, not $mode." >&2; exit 1
+fi
 mkdir -p kaggle/build
-sed -e "s|__RUN__|$run|" -e "s|__COMMIT__|$commit|" \
+sed -e "s|__RUN__|$run|" -e "s|__COMMIT__|$commit|" -e "s|__MODE__|$mode|" \
   -e "s|__REPO_URL__|$(git remote get-url origin)|" \
   -e "s|__ENCODE_BATCH_SIZE__|$KAGGLE_ENCODE_BATCH_SIZE|" \
   kaggle/run_template.py > kaggle/build/run.py
-sed -e "s|<user>|$KAGGLE_USERNAME|g" -e "s|<slug>|$slug|g" \
+sed -e "s|<user>|$KAGGLE_USERNAME|g" -e "s|<slug>|$slug|g" -e "s|<sources>|$sources|" \
   kaggle/kernel-metadata.json > kaggle/build/kernel-metadata.json
 uv run kaggle kernels push -p kaggle/build
 echo "Check it with: uv run kaggle kernels status $KAGGLE_USERNAME/$slug"

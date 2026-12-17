@@ -16,3 +16,4 @@ pairs: null
 eval:
   max_k: 30
 quantize: null
+serve: null

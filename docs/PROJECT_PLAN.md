@@ -63,6 +63,7 @@ lyrics-embedding/
 │   ├── pyproject.toml
 │   ├── uv.lock
 │   ├── .python-version
+│   ├── __init__.py
 │   ├── serve.sh
 │   ├── client.py
 │   └── load_test.py
@@ -155,15 +156,17 @@ eval:
 quantize:
   model_variants: [fp32, fp16, int8]
   vector_formats: [fp32, int8, binary]
+serve: null
 ```
 
-`dtype` and the two `quantize` lists are explained in [Number formats](#number-formats). The two prefixes are explained in [serving/](#serving). `train.temperature` and the `pairs` section are explained in [The two losses](#the-two-losses).
+`dtype` and the two `quantize` lists are explained in [Number formats](#number-formats). The two prefixes and the `serve` section are explained in [serving/](#serving). `train.temperature` and the `pairs` section are explained in [The two losses](#the-two-losses).
 
 - `data.document_text` picks the song text: `lyric`, `summary` or `both`. With `both`, each song is encoded twice, once from its lyric and once from its summary, and the song's vector is the sum of the two, normalized. pop-can's experiment 5 found this raised hit@15 for its Cantonese songs from 73.5 to 84.1 with no training, because lyrics alone gave weak song vectors. Every song with a request here has Chinese lyrics, so the result should carry over. This project also trains the song side, which may close that gap: score the baseline and the in-batch run both ways, and keep `both` only if it still wins after training.
 - `data.use_variants` adds the 300 rewritten requests to the training requests.
 - `data.max_examples` caps the number of examples. Only `smoke.yaml` sets it; every other run sets `null`.
 - A run that doesn't train, such as `0_baseline_lyric.yaml`, sets `lora`, `train` and `pairs` to `null`.
 - A run that isn't quantized and benchmarked sets `quantize` to `null`. Only the served model, `3_inbatch_lyric+summary`, and `smoke` keep it. A benchmark adds 2–3 hours to a Kaggle run, and speed, memory and size are the same for every run, because they share one architecture.
+- A run that isn't served sets `serve` to `null`. Only `3_inbatch_lyric+summary` and `smoke` keep it, and `smoke` only for the tests.
 - Requests and songs have separate length limits, because a request is a short line and a lyric can run to 1,340 characters. Measured with the real tokenizer, prefix included, requests reach 43 tokens and lyrics 1,066, so real runs set 48 and 1,088 and cut nothing.
 - `eval.max_k` is 30. pop-can's decider judges the top 30 songs it retrieves, so hit@30 says whether the right song reaches it. hit@15, which pop-can's LoRA experiments report, is on the same curve. MRR and nDCG use the whole ranking, so they need no k.
 - `lora.layers` sets which layers get LoRA: `all`, or a number counted from the top. pop-can's earlier runs trained only the top 8 of 24.
@@ -253,8 +256,10 @@ This folder runs the stages on Kaggle's free GPU from your terminal, with the Ka
   2. It installs uv and runs `uv sync --frozen`. This downloads Python 3.14 and the exact packages in `uv.lock`, instead of using the ones Kaggle preinstalls, so the run matches your Mac. It stops if `torch.cuda.is_available()` is false.
   3. It runs train → evaluate → quantize → benchmark for one config, scoring the validation split. Quantize and benchmark skip a config whose `quantize` is `null`.
   4. It writes into `/kaggle/working/`, using the same `outputs/` and `results/` layout as the repo.
-- **push.sh `<run>`**: writes the config name and the current git commit into `run_template.py`, saves the result as `kaggle/build/run.py`, and pushes it. A pushed script can't take command-line arguments, which is why this step exists. Commit and push to GitHub first: it stops if you haven't.
+  5. In serve mode, it skips steps 3 and 4. It links the attached kernel's `merged/` folder as the run's merged model, then serves it and runs `client.py` (see [serving/](#serving)).
+- **push.sh `<run>` [serve [`<kernel>`]]**: writes the config name and the current git commit into `run_template.py`, saves the result as `kaggle/build/run.py`, and pushes it. A pushed script can't take command-line arguments, which is why this step exists. Commit and push to GitHub first: it stops if you haven't.
   - Each config gets its own kernel, such as `lyrics-embedding-1-inbatch-lyric`. Kaggle ids hold only letters, numbers and hyphens, so each `_` and `+` becomes `-`. `kaggle kernels output` only downloads a kernel's latest version, so with one shared kernel, pushing run 2 would hide run 1's files.
+  - `serve` pushes a separate kernel, `<kernel id>-serve`, and attaches the output of the training kernel `<kernel>` with `kernel_sources`. `<kernel>` defaults to the run's own training kernel. Runs trained before the rename need their old kernel name, such as `lyrics-embedding-exp03-both` for `3_inbatch_lyric+summary`.
 - **pull.sh `<run>`**: downloads the finished run's files and replaces `outputs/<run>/` and `results/<run>/` with them. The Kaggle log stays in `kaggle/build/output/<run>/`.
 
 ```json
@@ -268,7 +273,8 @@ This folder runs the stages on Kaggle's free GPU from your terminal, with the Ka
   "enable_gpu": "true",
   "enable_internet": "true",
   "machine_shape": "NvidiaTeslaT4",
-  "dataset_sources": ["<user>/lyrics-embedding-data"]
+  "dataset_sources": ["<user>/lyrics-embedding-data"],
+  "kernel_sources": [<sources>]
 }
 ```
 
@@ -278,6 +284,13 @@ A full run is three commands:
 kaggle/push.sh 1_inbatch_lyric                                        # start the GPU run
 uv run kaggle kernels status <user>/lyrics-embedding-1-inbatch-lyric  # running, finished or failed
 kaggle/pull.sh 1_inbatch_lyric                                        # bring the results home
+```
+
+A serving check writes no files, so read its log instead of pulling it:
+
+```bash
+kaggle/push.sh 3_inbatch_lyric+summary serve lyrics-embedding-exp03-both
+uv run kaggle kernels logs <user>/lyrics-embedding-3-inbatch-lyric-summary-serve
 ```
 
 Kaggle notes:
@@ -299,28 +312,32 @@ This folder serves the finetuned model through vLLM's OpenAI-compatible `/v1/emb
 
 **vLLM has its own environment.** `serving/` is a separate uv project with its own `pyproject.toml` and `uv.lock`. vLLM pins an exact torch version (vLLM 0.35 pins torch 2.14), so keeping it out of the main lockfile lets training use a newer torch. The two never need to share an environment: the vLLM server is a separate process and doesn't import this project's code. The serving lockfile resolves for Linux x86_64 only, so `uv sync` in `serving/` stops with an error on the Mac.
 
-- **serve.sh**: runs vLLM from the serving environment:
+- **serve.sh `<run>` [vLLM options]**: runs vLLM from the serving environment, and passes any extra options on to it. Stop it with Ctrl+C.
 
   ```bash
-  uv run --project serving vllm serve outputs/<run>/merged \
-    --runner pooling --dtype float32 \
-    --limit-mm-per-prompt image=0,audio=0,video=0
+  uv run --frozen --project serving vllm serve $OUTPUT_DIR/<run>/merged \
+    --served-model-name <run> --runner pooling --dtype float32 \
+    --limit-mm-per-prompt '{"image": 0, "audio": 0, "video": 0}'
   ```
 
   - `--dtype float32` because of the overflow problem.
-  - `--limit-mm-per-prompt` skips the vision and audio parts, which lyrics don't need. vLLM then loads only the 271M-number text model, which saves up to 64% of GPU memory.
-- **client.py**: sends a few texts and checks that the vectors match what `evaluate.py` produced for the same texts. With `document_text: both`, it sends a song's lyric and summary and adds the two vectors, as `evaluate.py` does. This catches tokenizer, prefix, pooling or normalization mismatches. It runs in the main environment.
+  - `--limit-mm-per-prompt` skips the vision and audio parts, which lyrics don't need. vLLM then loads only the 271M-number text model, which saves up to 64% of GPU memory. vLLM 0.35 reads it as JSON; the older `image=0,...` form fails.
+  - `--served-model-name` makes the run's name the `model` that requests ask for.
+- **client.py**: `uv run python -m serving.client --config configs/<run>.yaml` checks that the server's vectors match the ones `evaluate.py` makes. It runs in the main environment and needs `SERVER_URL` in `.env`.
+  - It sends the first `serve.num_examples` validation requests and their songs, with the config's prefixes. With `document_text: both`, it sends each song's lyric and summary and adds the two vectors, as `evaluate.py` does. This catches tokenizer, prefix, pooling or normalization mismatches.
+  - Each request asks vLLM to cut texts at the config's max lengths from the end, as sentence-transformers does (`truncation_side: right`). Real runs set limits that cut nothing.
+  - It encodes the same texts with the merged model, as `evaluate.py` does. It fails on any NaN vector, or when a cosine similarity is below `serve.min_cosine`. `serve.timeout` is how long one request may take.
 - **load_test.py**: sends requests at rising concurrency. It writes p50 and p95 latency and requests per second to `results/<run>/serving.json`.
 
 What vLLM's support for EmbeddingGemma 2 means for this project:
 
 - **vLLM supports it from version 0.32**, as the `EmbeddingGemma2Model` architecture. The serving lockfile pins 0.35. vLLM does the mean pooling and the L2 normalization inside the model code.
 - **vLLM can't serve LoRA adapters for this model yet.** That support is still an open pull request. So serving the merged model, with the LoRA folded into the base by `model.py`, is required, not just simpler.
-- **`model.py` must save the merged model in the same format as `google/embeddinggemma-2`:** the same config, the same weight names, and the vision and audio parts still included. vLLM then loads it exactly like the original, and `--limit-mm-per-prompt` skips the unused parts at load time.
+- **`model.py` must save the merged model in the same format as `google/embeddinggemma-2`:** the same config, the same weight names, and the vision and audio parts still included. vLLM then loads it exactly like the original, and `--limit-mm-per-prompt` skips the unused parts at load time. The merged folder has no `preprocessor_config.json` or `tokenizer.model`, because transformers 5.27 writes their contents to `processor_config.json` and `tokenizer.json`. transformers 5.25.1, which vLLM 0.35 locks, loads the config, tokenizer and processor from those files, so nothing needs copying from the base model.
 - **The model expects a text prefix, and vLLM doesn't add it.** EmbeddingGemma 2 was trained with a short prefix on every text: `task: search result | query: ` before a query, and `title: <title> | text: ` before a document, with `none` when there is no title. The client must send them. Training, `evaluate.py` and `client.py` must use the same prefixes, which is why they live in the config. Putting the song's title in place of `none` is an experiment worth trying.
 - **vLLM tested this model on an A100 and an H200, not a T4.** The first serving run on Kaggle is also the first check that it works on the T4.
 
-vLLM needs an NVIDIA GPU, so it won't run on the Mac. Test it on Kaggle: run `uv sync --frozen --project serving`, start the server in the background, run `client.py` and `load_test.py` against localhost, then stop the server. If vLLM gives trouble, Hugging Face's Text Embeddings Inference is an alternative built only for embeddings.
+vLLM needs an NVIDIA GPU, so it won't run on the Mac. Test it on Kaggle with `kaggle/push.sh <run> serve`, which serves a model trained by an earlier run, without training it again (see [kaggle/](#kaggle)). The run syncs the serving environment and starts `serve.sh` in the background. It waits for `/health`, runs `client.py` against localhost, then stops the server, even if the check fails. vLLM gets half the T4's memory (`--gpu-memory-utilization 0.5`), so the reference model in `client.py` fits beside it. If vLLM gives trouble, Hugging Face's Text Embeddings Inference is an alternative built only for embeddings.
 
 ### tests/
 

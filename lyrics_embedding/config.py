@@ -86,11 +86,20 @@ class QuantizeSettings(_Section):
     vector_formats: list[VectorFormat]
 
 
+class ServeSettings(_Section):
+    """The check that the served model's vectors match `evaluate.py`'s."""
+
+    num_examples: int
+    min_cosine: float
+    timeout: float
+
+
 class Settings(BaseModel):
     """One run's settings.
 
-    `lora`, `train` and `pairs` are None for runs that don't train, and
-    `quantize` is None for runs that aren't quantized and benchmarked.
+    `lora`, `train` and `pairs` are None for runs that don't train,
+    `quantize` is None for runs that aren't quantized and benchmarked, and
+    `serve` is None for runs that aren't served.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -103,11 +112,13 @@ class Settings(BaseModel):
     pairs: PairsSettings | None
     eval: EvalSettings
     quantize: QuantizeSettings | None
+    serve: ServeSettings | None
     data_dir: Path
     output_dir: Path
     results_dir: Path
     encode_batch_size: int
     hf_token: SecretStr | None
+    server_url: str | None
 
 
 def load_settings(config_path: Path, env_path: Path | None = None) -> Settings:
@@ -130,6 +141,7 @@ def load_settings(config_path: Path, env_path: Path | None = None) -> Settings:
             "results_dir": env.get("RESULTS_DIR"),
             "encode_batch_size": env.get("ENCODE_BATCH_SIZE"),
             "hf_token": env.get("HF_TOKEN") or None,
+            "server_url": env.get("SERVER_URL") or None,
         }
     )
 
