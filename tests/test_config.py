@@ -52,6 +52,7 @@ def test_load_baseline(configs_dir: Path, env_path: Path) -> None:
     assert settings.lora is None
     assert settings.train is None
     assert settings.pairs is None
+    assert settings.quantize is None
 
 
 @pytest.mark.parametrize("section", [None, "train"])

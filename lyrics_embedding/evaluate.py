@@ -3,7 +3,9 @@
 import argparse
 import json
 import subprocess
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
+from functools import partial
 from pathlib import Path
 from typing import Literal
 
@@ -13,10 +15,12 @@ from numpy.typing import NDArray
 from sentence_transformers import SentenceTransformer
 
 from lyrics_embedding.config import Settings, load_settings
-from lyrics_embedding.data import Song, load_examples, load_songs
+from lyrics_embedding.data import Example, Song, load_examples, load_songs
 from lyrics_embedding.model import encode_texts, load_model
 
 type ScoredSplit = Literal["validation", "test"]
+# Turns texts into unit-length vectors, reading at most the given number of tokens of each.
+type Encode = Callable[[list[str], int], NDArray[np.float32]]
 
 
 @dataclass(frozen=True)
@@ -45,11 +49,13 @@ def rank_songs(
         answers: For each request, the row of its song in `song_vectors`.
 
     Returns:
-        One rank per request.
+        One rank per request. A request whose song scores NaN ranks last.
     """
     scores = request_vectors @ song_vectors.T
     answer_scores = scores[np.arange(len(answers)), answers]
-    return 1 + (scores > answer_scores[:, None]).sum(axis=1)
+    ranks = 1 + (scores > answer_scores[:, None]).sum(axis=1)
+    # No score is greater than NaN, so without this a NaN vector would rank first.
+    return np.where(np.isnan(answer_scores), len(song_vectors), ranks)
 
 
 def compute_metrics(ranks: NDArray[np.intp], max_k: int) -> Metrics:
@@ -72,23 +78,36 @@ def compute_metrics(ranks: NDArray[np.intp], max_k: int) -> Metrics:
 
 
 def encode_songs(
-    model: SentenceTransformer, songs: list[Song], max_length: int, batch_size: int
+    encode: Encode, songs: list[Song], max_length: int
 ) -> NDArray[np.float32]:
     """Encode each song as the sum of its text vectors, normalized.
 
     Args:
-        model: The embedding model.
+        encode: Turns texts into unit-length vectors.
         songs: Songs that all have the same number of texts.
         max_length: The most tokens read from each text.
-        batch_size: How many texts go through the model at once.
 
     Returns:
         One unit-length row per song.
     """
     texts = [text for song in songs for text in song.texts]
-    vectors = encode_texts(model, texts, max_length, batch_size)
+    vectors = encode(texts, max_length)
     summed = vectors.reshape(len(songs), -1, vectors.shape[1]).sum(axis=1)
     return summed / np.linalg.norm(summed, axis=1, keepdims=True)
+
+
+def find_answers(songs: list[Song], examples: list[Example]) -> NDArray[np.intp]:
+    """Return the row of each example's song in `songs`.
+
+    Args:
+        songs: Every song, in the order of the song vectors.
+        examples: The requests, each with the song it asks for.
+
+    Returns:
+        One row per example.
+    """
+    rows = {song.song_id: row for row, song in enumerate(songs)}
+    return np.array([rows[example.song_id] for example in examples])
 
 
 def score_model(
@@ -106,19 +125,21 @@ def score_model(
     """
     songs = list(load_songs(settings).values())
     examples = load_examples(settings, split)
-    song_vectors = encode_songs(
-        model, songs, settings.model.document_max_length, settings.encode_batch_size
+    encode = partial(encode_texts, model, batch_size=settings.encode_batch_size)
+    song_vectors = encode_songs(encode, songs, settings.model.document_max_length)
+    request_vectors = encode(
+        [example.request for example in examples], settings.model.query_max_length
     )
-    request_vectors = encode_texts(
-        model,
-        [example.request for example in examples],
-        settings.model.query_max_length,
-        settings.encode_batch_size,
-    )
-    rows = {song.song_id: row for row, song in enumerate(songs)}
-    answers = np.array([rows[example.song_id] for example in examples])
-    ranks = rank_songs(request_vectors, song_vectors, answers)
+    ranks = rank_songs(request_vectors, song_vectors, find_answers(songs, examples))
     return compute_metrics(ranks, settings.eval.max_k)
+
+
+def read_commit() -> str:
+    """Return the current git commit, ending in `-dirty` if tracked files changed."""
+    command = ["git", "describe", "--always", "--dirty", "--abbrev=40"]
+    return subprocess.run(
+        command, capture_output=True, text=True, check=True
+    ).stdout.strip()
 
 
 def main() -> None:
@@ -131,7 +152,7 @@ def main() -> None:
     parser.add_argument("--split", choices=["validation", "test"], default="validation")
     args = parser.parse_args()
     settings = load_settings(args.config)
-    commit = _read_commit()
+    commit = read_commit()
     merged = settings.output_dir / settings.name / "merged" if settings.lora else None
     metrics = score_model(load_model(settings, merged), settings, args.split)
     path = _save_metrics(settings, args.config, commit, args.split, metrics)
@@ -164,14 +185,6 @@ def _save_metrics(
     }
     path.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n")
     return path
-
-
-def _read_commit() -> str:
-    """Return the current git commit, ending in `-dirty` if tracked files changed."""
-    command = ["git", "describe", "--always", "--dirty", "--abbrev=40"]
-    return subprocess.run(
-        command, capture_output=True, text=True, check=True
-    ).stdout.strip()
 
 
 if __name__ == "__main__":

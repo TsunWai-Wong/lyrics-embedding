@@ -25,3 +25,11 @@ def test_compute_metrics() -> None:
     assert metrics.hit == pytest.approx({1: 1 / 3, 2: 2 / 3, 3: 1.0, 4: 1.0})
     assert metrics.mrr == pytest.approx((1 + 1 / 3 + 1 / 2) / 3)
     assert metrics.ndcg == pytest.approx((1 + 1 / 2 + 1 / math.log2(3)) / 3)
+
+
+def test_rank_songs_nan() -> None:
+    """A request whose song scores NaN ranks last, and a NaN song never outranks a real one."""
+    songs = np.array([[1, 0], [np.nan, np.nan], [0, 1]], dtype=np.float32)
+    requests = np.array([[1, 0], [1, 0], [np.nan, np.nan]], dtype=np.float32)
+    ranks = rank_songs(requests, songs, np.array([0, 1, 2]))
+    assert ranks.tolist() == [1, 3, 3]

@@ -21,6 +21,14 @@ class LossLog:
     val_loss: list[float]
 
 
+@dataclass(frozen=True)
+class Tradeoff:
+    """A model variant's median request latency and its validation MRR."""
+
+    request_ms: float
+    mrr: float
+
+
 def load_hits(run_dirs: list[Path]) -> dict[str, dict[int, float]]:
     """Read hit@k from each run's `metrics.json`, skipping runs without one.
 
@@ -58,6 +66,25 @@ def load_losses(run_dirs: list[Path]) -> dict[str, LossLog]:
             val_loss=[float(row["val_loss"]) for row in val_rows],
         )
     return losses
+
+
+def load_tradeoffs(run_dirs: list[Path]) -> dict[str, dict[str, Tradeoff]]:
+    """Read each variant's latency and MRR from each run's `benchmark.json`, skipping runs without one.
+
+    Args:
+        run_dirs: The run folders, in the order they are drawn.
+
+    Returns:
+        For each run, each variant's p50 latency and MRR.
+    """
+    tradeoffs = {}
+    for run, path in _find_files(run_dirs, "benchmark.json").items():
+        variants = json.loads(path.read_text())["model_variants"]
+        tradeoffs[run] = {
+            variant: Tradeoff(result["request_ms"]["p50"], result["metrics"]["mrr"])
+            for variant, result in variants.items()
+        }
+    return tradeoffs
 
 
 def draw_hit_at_k(hits: dict[str, dict[int, float]]) -> Figure:
@@ -107,6 +134,46 @@ def draw_loss(losses: dict[str, LossLog]) -> Figure:
     return figure
 
 
+def draw_quality_vs_latency(tradeoffs: dict[str, dict[str, Tradeoff]]) -> Figure:
+    """Draw validation MRR against request latency, one point per variant and one colour per run.
+
+    Both axes start at 0.
+
+    Args:
+        tradeoffs: For each run, each variant's p50 latency and MRR.
+
+    Returns:
+        The chart.
+    """
+    figure = Figure()
+    axes = figure.subplots()
+    for run, variants in tradeoffs.items():
+        points = list(variants.values())
+        latencies = [point.request_ms for point in points]
+        axes.scatter(latencies, [point.mrr for point in points], label=run)
+        for variant, point in variants.items():
+            axes.annotate(
+                variant,
+                (point.request_ms, point.mrr),
+                xytext=(-4, 4),
+                textcoords="offset points",
+                ha="right",
+            )
+    # Count the origin as data, so both axes start at 0 with room above the points.
+    axes.update_datalim([(0, 0)])
+    axes.autoscale_view()
+    axes.set_xlim(left=0)
+    axes.set_ylim(bottom=0)
+    axes.set(
+        xlabel="p50 request latency (ms)",
+        ylabel="MRR",
+        title="Validation MRR vs request latency",
+    )
+    axes.grid(True)
+    axes.legend()
+    return figure
+
+
 def main() -> None:
     """Redraw every chart into `RESULTS_DIR/figures/`."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -128,6 +195,9 @@ def main() -> None:
     figures_dir.mkdir(exist_ok=True)
     draw_loss(load_losses(run_dirs)).savefig(figures_dir / "loss.png")
     draw_hit_at_k(load_hits(run_dirs)).savefig(figures_dir / "hit_at_k.png")
+    draw_quality_vs_latency(load_tradeoffs(run_dirs)).savefig(
+        figures_dir / "quality_vs_latency.png"
+    )
     print(f"Wrote the charts to {figures_dir}")
 
 

@@ -1,26 +1,42 @@
 """Load the embedding model, add and merge LoRA, save it, and turn texts into vectors."""
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
 import numpy as np
 import torch
 from numpy.typing import NDArray
+
+# onnxruntime ships no type hints.
+from onnxruntime import InferenceSession  # type: ignore[import-untyped]
 from peft import LoraConfig, PeftModel, get_peft_model, set_peft_model_state_dict
 from safetensors.torch import load_file
 from sentence_transformers import SentenceTransformer
 from sentence_transformers.base.modules.transformer import Transformer
-from transformers import PreTrainedModel
+from transformers import AutoTokenizer, PreTrainedModel, PreTrainedTokenizerBase
 
-from lyrics_embedding.config import LoraSettings, Settings
+from lyrics_embedding.config import Dtype, LoraSettings, Settings
 
 
-def load_model(settings: Settings, path: Path | None = None) -> SentenceTransformer:
+@dataclass(frozen=True)
+class OnnxModel:
+    """An ONNX model that turns token ids into unit-length vectors, and its tokenizer."""
+
+    session: InferenceSession
+    tokenizer: PreTrainedTokenizerBase
+
+
+def load_model(
+    settings: Settings, path: Path | None = None, dtype: Dtype | None = None
+) -> SentenceTransformer:
     """Load a model in `model.dtype`, on the GPU or MPS when there is one.
 
     Args:
         settings: The run's settings.
         path: A saved model's folder, such as a merged model. None loads `model.base`.
+        dtype: The format to load the model in, in place of `model.dtype`.
 
     Returns:
         The model. It mean-pools and normalizes, and adds no prefix of its own.
@@ -28,9 +44,24 @@ def load_model(settings: Settings, path: Path | None = None) -> SentenceTransfor
     token = settings.hf_token.get_secret_value() if settings.hf_token else None
     return SentenceTransformer(
         str(path) if path else settings.model.base,
-        model_kwargs={"dtype": getattr(torch, settings.model.dtype)},
+        model_kwargs={"dtype": getattr(torch, dtype or settings.model.dtype)},
         token=token,
     )
+
+
+def load_onnx(path: Path) -> OnnxModel:
+    """Load an ONNX model that `quantize.py` wrote, to run on the CPU.
+
+    Args:
+        path: The folder with `model.onnx` and the tokenizer's files.
+
+    Returns:
+        The model and its tokenizer.
+    """
+    session = InferenceSession(
+        str(path / "model.onnx"), providers=["CPUExecutionProvider"]
+    )
+    return OnnxModel(session, AutoTokenizer.from_pretrained(path))
 
 
 def add_lora(model: SentenceTransformer, lora: LoraSettings) -> None:
@@ -125,16 +156,50 @@ def encode_texts(
         batch_size: How many texts go through the model at once.
 
     Returns:
-        One row per text, in the order of `texts`.
+        One fp32 row per text, in the order of `texts`, whatever the model's format.
     """
     model.max_seq_length = max_length
-    order = np.argsort([len(text) for text in texts])
-    batches = []
-    for start in range(0, len(texts), batch_size):
-        batch = [texts[i] for i in order[start : start + batch_size]]
-        batches.append(model.encode(batch, normalize_embeddings=True))
+
+    def encode_batch(batch: list[str]) -> NDArray[np.float32]:
+        """Encode one batch and free the MPS cache."""
+        vectors = model.encode(batch, normalize_embeddings=True)
         empty_cache(model)
-    return np.concatenate(batches)[np.argsort(order)]
+        return np.asarray(vectors, dtype=np.float32)
+
+    return _encode_by_length(texts, batch_size, encode_batch)
+
+
+def encode_onnx(
+    model: OnnxModel, texts: list[str], max_length: int, batch_size: int
+) -> NDArray[np.float32]:
+    """Encode texts into unit-length vectors with an ONNX model, as `encode_texts` does.
+
+    Args:
+        model: The ONNX model and its tokenizer.
+        texts: Texts that already have their prefix.
+        max_length: The most tokens read from each text; the rest is cut.
+        batch_size: How many texts go through the model at once.
+
+    Returns:
+        One row per text, in the order of `texts`.
+    """
+
+    def encode_batch(batch: list[str]) -> NDArray[np.float32]:
+        """Tokenize one batch and run it through the ONNX model."""
+        tokens = model.tokenizer(
+            batch,
+            padding=True,
+            truncation=True,
+            max_length=max_length,
+            return_tensors="np",
+        )
+        inputs = {
+            name: tokens[name].astype(np.int64)
+            for name in ["input_ids", "attention_mask"]
+        }
+        return np.asarray(model.session.run(None, inputs)[0])
+
+    return _encode_by_length(texts, batch_size, encode_batch)
 
 
 def empty_cache(model: SentenceTransformer) -> None:
@@ -145,6 +210,20 @@ def empty_cache(model: SentenceTransformer) -> None:
     """
     if model.device.type == "mps":
         torch.mps.empty_cache()
+
+
+def _encode_by_length(
+    texts: list[str],
+    batch_size: int,
+    encode_batch: Callable[[list[str]], NDArray[np.float32]],
+) -> NDArray[np.float32]:
+    """Encode texts in batches of similar length, and return them in the order of `texts`."""
+    order = np.argsort([len(text) for text in texts])
+    batches = [
+        encode_batch([texts[i] for i in order[start : start + batch_size]])
+        for start in range(0, len(texts), batch_size)
+    ]
+    return np.concatenate(batches)[np.argsort(order)]
 
 
 def _get_transformer(model: SentenceTransformer) -> Transformer:

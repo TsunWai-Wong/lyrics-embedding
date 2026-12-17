@@ -158,6 +158,7 @@ quantize:
 - `data.use_variants` adds the 300 rewritten requests to the training requests.
 - `data.max_examples` caps the number of examples. Only `smoke.yaml` sets it; every other run sets `null`.
 - A run that doesn't train, such as `baseline.yaml`, sets `lora`, `train` and `pairs` to `null`.
+- A run that isn't quantized and benchmarked sets `quantize` to `null`. Only the served model, `exp03_both`, and `smoke` keep it. A benchmark adds 2–3 hours to a Kaggle run, and speed, memory and size are the same for every run, because they share one architecture.
 - Requests and songs have separate length limits, because a request is a short line and a lyric can run to 1,340 characters. Measured with the real tokenizer, prefix included, requests reach 43 tokens and lyrics 1,066, so real runs set 48 and 1,088 and cut nothing.
 - `eval.max_k` is 30. pop-can's decider judges the top 30 songs it retrieves, so hit@30 says whether the right song reaches it. hit@15, which pop-can's LoRA experiments report, is on the same curve. MRR and nDCG use the whole ranking, so they need no k.
 - `lora.layers` sets which layers get LoRA: `all`, or a number counted from the top. pop-can's earlier runs trained only the top 8 of 24.
@@ -245,7 +246,7 @@ This folder runs the stages on Kaggle's free GPU from your terminal, with the Ka
 - **run_template.py**: the script Kaggle runs.
   1. It clones the repo at an exact commit into `/tmp/repo`. That is outside `/kaggle/working/`, so the repo and its packages aren't saved as output.
   2. It installs uv and runs `uv sync --frozen`. This downloads Python 3.14 and the exact packages in `uv.lock`, instead of using the ones Kaggle preinstalls, so the run matches your Mac. It stops if `torch.cuda.is_available()` is false.
-  3. It runs train → evaluate → quantize → benchmark for one config, scoring the validation split.
+  3. It runs train → evaluate → quantize → benchmark for one config, scoring the validation split. Quantize and benchmark skip a config whose `quantize` is `null`.
   4. It writes into `/kaggle/working/`, using the same `outputs/` and `results/` layout as the repo.
 - **push.sh `<run>`**: writes the config name and the current git commit into `run_template.py`, saves the result as `kaggle/build/run.py`, and pushes it. A pushed script can't take command-line arguments, which is why this step exists. Commit and push to GitHub first: it stops if you haven't.
   - Each config gets its own kernel, such as `lyrics-embedding-exp01-lora-r16` (Kaggle ids can't hold underscores). `kaggle kernels output` only downloads a kernel's latest version, so with one shared kernel, pushing exp02 would hide exp01's files.
@@ -440,6 +441,20 @@ This is separate from the model. Every song gets one vector, stored for search, 
 
 The benchmark shows how much hit@k each format loses. With a few thousand songs, the whole index is a few MB in any format, so this is a learning exercise here, not a real need.
 
+### What benchmark.py records
+
+`results/<run>/benchmark.json` has three parts, all on the validation split.
+
+- `model_variants`: for each variant:
+  - `device`: where it ran. fp32 and fp16 run on the GPU, and int8 on the CPU.
+  - `size_mb`: the variant's folder on disk. The fp32 and fp16 folders also hold the vision and audio parts, but the int8 file holds only the text model. So int8 looks smaller than its 4× saving alone.
+  - `memory_mb`: the peak CUDA memory on the GPU, and the growth of the process's memory (RSS) on the CPU. It is `null` on the Mac's MPS, which has no peak to read.
+  - `songs_per_second`: how fast it encodes all songs at `ENCODE_BATCH_SIZE`. This is the speed of building the index.
+  - `request_ms`: p50 and p95 of the time to encode one request on its own, the way a search query arrives. Latency under load is measured when serving.
+  - `metrics`: hit@k, MRR and nDCG, from the same code as `evaluate.py`.
+- `compared_with_fp32`: for each variant, how many song and request vectors hold a `NaN`, and the mean and lowest cosine similarity to the fp32 vectors. A request whose song scores `NaN` ranks last, so broken vectors can't score well by accident.
+- `vector_formats`: the fp32 model's song vectors stored as fp32, int8 (one scale for every number) and binary (the sign of each number), with the index size in bytes and the metrics. Requests stay fp32, because they're encoded for each search and never stored.
+
 ### Three rules
 
 1. **Train and evaluate in fp32** unless both the GPU and the model support something smaller.
@@ -461,6 +476,7 @@ Four charts worth having:
 2. hit@k for k = 1–30, one line per model.
    - Data: `metrics.json`. File: `figures/hit_at_k.png`.
 3. Quality vs latency, one point per quantized variant. This is the quantization tradeoff in one picture.
+   - Validation MRR against p50 request latency. MRR needs no k to be picked.
    - Data: `benchmark.json`. File: `figures/quality_vs_latency.png`.
 4. Serving: p95 latency as concurrent requests increase.
    - Data: `serving.json`. File: `figures/serving_latency.png`.
