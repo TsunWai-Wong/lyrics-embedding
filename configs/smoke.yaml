@@ -31,3 +31,9 @@ eval:
 quantize:
   model_variants: [fp32, fp16, int8]
   vector_formats: [fp32, int8, binary]
+serve:
+  num_examples: 8
+  min_cosine: 0.999
+  timeout: 60.0
+  concurrency_levels: [1, 2]
+  requests_per_level: 8

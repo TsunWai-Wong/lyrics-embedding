@@ -1,4 +1,4 @@
-name: exp04_both_pairs
+name: 4_inbatch+graded_lyric+summary
 data:
   document_text: both
   use_variants: true
@@ -29,3 +29,4 @@ pairs:
 eval:
   max_k: 30
 quantize: null
+serve: null

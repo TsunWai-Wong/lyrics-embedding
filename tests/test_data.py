@@ -11,13 +11,13 @@ from lyrics_embedding.data import Split, load_examples, load_pairs, load_songs
 
 @pytest.fixture
 def settings(tmp_path: Path) -> Settings:
-    """Load baseline.yaml with `DATA_DIR` set to the repo's `data/` folder."""
+    """Load 0_baseline_lyric.yaml with `DATA_DIR` set to the repo's `data/` folder."""
     repo = Path(__file__).parents[1]
     env_path = tmp_path / ".env"
     env_path.write_text(
         f"DATA_DIR={repo / 'data'}\nOUTPUT_DIR=outputs\nRESULTS_DIR=results\nENCODE_BATCH_SIZE=2\n"
     )
-    return load_settings(repo / "configs" / "baseline.yaml", env_path)
+    return load_settings(repo / "configs" / "0_baseline_lyric.yaml", env_path)
 
 
 def _with_data(settings: Settings, **changes: object) -> Settings:

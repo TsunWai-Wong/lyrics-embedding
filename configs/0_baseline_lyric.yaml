@@ -1,4 +1,4 @@
-name: baseline
+name: 0_baseline_lyric
 data:
   document_text: lyric
   use_variants: false
@@ -16,3 +16,4 @@ pairs: null
 eval:
   max_k: 30
 quantize: null
+serve: null

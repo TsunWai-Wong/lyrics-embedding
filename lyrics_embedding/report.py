@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from matplotlib.figure import Figure
+from matplotlib.ticker import StrMethodFormatter
 
 from lyrics_embedding.config import load_results_dir
 
@@ -85,6 +86,24 @@ def load_tradeoffs(run_dirs: list[Path]) -> dict[str, dict[str, Tradeoff]]:
             for variant, result in variants.items()
         }
     return tradeoffs
+
+
+def load_serving(run_dirs: list[Path]) -> dict[str, dict[int, float]]:
+    """Read p95 request latency at each concurrency level from each run's `serving.json`, skipping runs without one.
+
+    Args:
+        run_dirs: The run folders, in the order they are drawn.
+
+    Returns:
+        For each run, p95 latency in ms by concurrency level.
+    """
+    latencies = {}
+    for run, path in _find_files(run_dirs, "serving.json").items():
+        levels = json.loads(path.read_text())["levels"]
+        latencies[run] = {
+            int(level): result["request_ms"]["p95"] for level, result in levels.items()
+        }
+    return latencies
 
 
 def draw_hit_at_k(hits: dict[str, dict[int, float]]) -> Figure:
@@ -174,6 +193,34 @@ def draw_quality_vs_latency(tradeoffs: dict[str, dict[str, Tradeoff]]) -> Figure
     return figure
 
 
+def draw_serving_latency(latencies: dict[str, dict[int, float]]) -> Figure:
+    """Draw p95 request latency against concurrent requests, one line per run.
+
+    The x axis doubles at each step, and the y axis starts at 0.
+
+    Args:
+        latencies: For each run, p95 latency in ms by concurrency level.
+
+    Returns:
+        The chart.
+    """
+    figure = Figure()
+    axes = figure.subplots()
+    for run, latency in latencies.items():
+        axes.plot(list(latency), list(latency.values()), marker="o", label=run)
+    axes.set_xscale("log", base=2)
+    axes.xaxis.set_major_formatter(StrMethodFormatter("{x:.0f}"))
+    axes.set_ylim(bottom=0)
+    axes.set(
+        xlabel="concurrent requests",
+        ylabel="p95 request latency (ms)",
+        title="Serving latency under load",
+    )
+    axes.grid(True)
+    axes.legend()
+    return figure
+
+
 def main() -> None:
     """Redraw every chart into `RESULTS_DIR/figures/`."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -197,6 +244,9 @@ def main() -> None:
     draw_hit_at_k(load_hits(run_dirs)).savefig(figures_dir / "hit_at_k.png")
     draw_quality_vs_latency(load_tradeoffs(run_dirs)).savefig(
         figures_dir / "quality_vs_latency.png"
+    )
+    draw_serving_latency(load_serving(run_dirs)).savefig(
+        figures_dir / "serving_latency.png"
     )
     print(f"Wrote the charts to {figures_dir}")
 
