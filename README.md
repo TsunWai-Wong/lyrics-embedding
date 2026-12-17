@@ -1,6 +1,6 @@
 # lyrics-embedding
 
-This project finetunes Google's [EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2) with LoRA so that a playlist request in plain words, such as `受咗傷都要跑完比賽 熱血 堅持 練跑前熱身`, finds the right song by its lyrics. It trains on Kaggle's free T4 GPU, and is tested and charted on a Mac. The chosen model, `exp03_both`, is also quantized and benchmarked. Serving with vLLM comes next.
+This project finetunes Google's [EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2) with LoRA so that a playlist request in plain words, such as `受咗傷都要跑完比賽 熱血 堅持 練跑前熱身`, finds the right song by its lyrics. It trains on Kaggle's free T4 GPU, and is tested and charted on a Mac. The chosen model, `3_inbatch_lyric+summary`, is also quantized and benchmarked. Serving with vLLM comes next.
 
 The design and every decision behind it are in [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md).
 
@@ -8,24 +8,26 @@ The design and every decision behind it are in [docs/PROJECT_PLAN.md](docs/PROJE
 
 Each of the 460 validation requests searches all 3,549 songs. hit@k is the share of requests whose song is in the top k. MRR and nDCG use the whole ranking.
 
+Each run is named `<number>_<training>_<song text>`. `baseline` is the base model with no training. `inbatch` trains with the in-batch loss, and `inbatch+graded` adds the graded loss from `pairs.jsonl`. Every trained run stores its changes as a LoRA of rank 16.
+
 | Run | Song text | Training | hit@1 | hit@10 | hit@30 | MRR | nDCG |
 |---|---|---|---|---|---|---|---|
-| `baseline` | lyric | none | 18.0% | 47.4% | 62.6% | 0.282 | 0.407 |
-| `baseline_both` | lyric + summary | none | 27.6% | 60.4% | 76.3% | 0.393 | 0.509 |
-| `exp01_lora_r16` | lyric | LoRA r16, in-batch loss | 27.4% | 58.9% | 75.0% | 0.383 | 0.499 |
-| `exp02_pairs` | lyric | LoRA r16, in-batch + graded loss | 28.9% | 62.6% | 77.2% | 0.402 | 0.516 |
-| `exp03_both` | lyric + summary | LoRA r16, in-batch loss | 37.8% | 71.3% | 84.6% | 0.489 | 0.591 |
-| `exp04_both_pairs` | lyric + summary | LoRA r16, in-batch + graded loss | 37.4% | 75.0% | 85.4% | 0.495 | 0.597 |
+| `0_baseline_lyric` | lyric | none | 18.0% | 47.4% | 62.6% | 0.282 | 0.407 |
+| `0_baseline_lyric+summary` | lyric + summary | none | 27.6% | 60.4% | 76.3% | 0.393 | 0.509 |
+| `1_inbatch_lyric` | lyric | LoRA r16, in-batch loss | 27.4% | 58.9% | 75.0% | 0.383 | 0.499 |
+| `2_inbatch+graded_lyric` | lyric | LoRA r16, in-batch + graded loss | 28.9% | 62.6% | 77.2% | 0.402 | 0.516 |
+| `3_inbatch_lyric+summary` | lyric + summary | LoRA r16, in-batch loss | 37.8% | 71.3% | 84.6% | 0.489 | 0.591 |
+| `4_inbatch+graded_lyric+summary` | lyric + summary | LoRA r16, in-batch + graded loss | 37.4% | 75.0% | 85.4% | 0.495 | 0.597 |
 
 ![Validation hit@k for each run](results/figures/hit_at_k.png)
 
 ![Training and validation loss for each trained run](results/figures/loss.png)
 
-Validation loss is measured every 37 steps and after the last step. The checkpoint with the lowest validation loss is the one merged. `exp02_pairs` and `exp04_both_pairs` add half the graded loss to their total, so their curves sit higher than `exp01`'s and `exp03`'s: compare their shapes, not their levels.
+Validation loss is measured every 37 steps and after the last step. The checkpoint with the lowest validation loss is the one merged. The `inbatch+graded` runs add half the graded loss to their total, so their curves sit higher than the `inbatch` runs': compare their shapes, not their levels.
 
 ### Quantization
 
-`exp03_both` is the model to serve. Each variant runs on the hardware it is meant for and is scored on the validation split. Request latency is the median time to encode one request on its own. Lowest cosine is the worst match between a variant's vector and the fp32 vector for the same text.
+`3_inbatch_lyric+summary` is the model to serve. Each variant runs on the hardware it is meant for and is scored on the validation split. Request latency is the median time to encode one request on its own. Lowest cosine is the worst match between a variant's vector and the fp32 vector for the same text.
 
 | Variant | Runs on | Size | Request latency (p50) | Songs indexed per second | MRR | Lowest cosine to fp32 |
 |---|---|---|---|---|---|---|
@@ -71,21 +73,23 @@ uv run python -m lyrics_embedding.evaluate --config configs/smoke.yaml
 **Baseline.** It scores the base model with no training.
 
 ```bash
-uv run python -m lyrics_embedding.evaluate --config configs/baseline.yaml
+uv run python -m lyrics_embedding.evaluate --config configs/0_baseline_lyric.yaml
 ```
 
 **Training on Kaggle.** Kaggle clones the pushed commit, then trains, evaluates, quantizes and benchmarks one config on a T4. A config with `quantize: null` skips quantizing and benchmarking. First, log in once with `uv run kaggle auth login`, and upload `data/` as a private Kaggle Dataset named `lyrics-embedding-data`. Then commit and push to GitHub, and run:
 
 ```bash
-kaggle/push.sh exp01_lora_r16                                                  # start the GPU run
-uv run kaggle kernels status <kaggle-user>/lyrics-embedding-exp01-lora-r16    # running, finished or failed
-kaggle/pull.sh exp01_lora_r16                                                  # bring outputs/ and results/ home
+kaggle/push.sh 1_inbatch_lyric                                                 # start the GPU run
+uv run kaggle kernels status <kaggle-user>/lyrics-embedding-1-inbatch-lyric   # running, finished or failed
+kaggle/pull.sh 1_inbatch_lyric                                                 # bring outputs/ and results/ home
 ```
+
+Kaggle names hold only letters, numbers and hyphens, so the kernel's name turns each `_` and `+` in the run's name into `-`.
 
 **Evaluation.** It scores the validation split unless it is given `--split test`. Score the test split only once, for the final model.
 
 ```bash
-uv run python -m lyrics_embedding.evaluate --config configs/exp01_lora_r16.yaml
+uv run python -m lyrics_embedding.evaluate --config configs/1_inbatch_lyric.yaml
 ```
 
 **Quantization.** It writes the fp32, fp16 and int8 variants of a run's model to `outputs/<run>/<variant>/` and prints each one's size. Kaggle runs it after evaluation.
@@ -103,5 +107,5 @@ uv run python -m lyrics_embedding.benchmark --config configs/smoke.yaml
 **Charts.** It redraws `results/figures/` from the run folders in seconds. Leave out `--runs` to draw every run.
 
 ```bash
-uv run python -m lyrics_embedding.report --runs baseline baseline_both exp01_lora_r16 exp02_pairs exp03_both exp04_both_pairs
+uv run python -m lyrics_embedding.report --runs 0_baseline_lyric 0_baseline_lyric+summary 1_inbatch_lyric 2_inbatch+graded_lyric 3_inbatch_lyric+summary 4_inbatch+graded_lyric+summary
 ```

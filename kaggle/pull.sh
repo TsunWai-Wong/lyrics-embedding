@@ -8,7 +8,7 @@ set -a; source .env; set +a
 
 download=kaggle/build/output/$run
 rm -rf "$download"
-uv run kaggle kernels output "$KAGGLE_USERNAME/lyrics-embedding-${run//_/-}" -p "$download"
+uv run kaggle kernels output "$KAGGLE_USERNAME/lyrics-embedding-${run//[_+]/-}" -p "$download"
 if [[ ! -d $download/results/$run ]]; then
   echo "The run wrote no results/$run. See the log in $download." >&2; exit 1
 fi

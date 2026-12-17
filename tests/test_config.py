@@ -46,8 +46,8 @@ def test_load_smoke(configs_dir: Path, env_path: Path) -> None:
 
 
 def test_load_baseline(configs_dir: Path, env_path: Path) -> None:
-    """baseline.yaml loads the base model with no training."""
-    settings = load_settings(configs_dir / "baseline.yaml", env_path)
+    """0_baseline_lyric.yaml loads the base model with no training."""
+    settings = load_settings(configs_dir / "0_baseline_lyric.yaml", env_path)
     assert settings.model.base == "google/embeddinggemma-2"
     assert settings.lora is None
     assert settings.train is None

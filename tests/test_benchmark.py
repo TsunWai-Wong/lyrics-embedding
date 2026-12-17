@@ -88,13 +88,13 @@ def test_run_benchmark(small_settings: Settings) -> None:
 def test_main_skips_without_quantize(
     module: ModuleType, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A run with `quantize: null`, such as baseline, is neither quantized nor benchmarked."""
+    """A run with `quantize: null`, such as 0_baseline_lyric, is neither quantized nor benchmarked."""
     env_path = tmp_path / ".env"
     env_path.write_text(
         f"DATA_DIR={repo / 'data'}\nOUTPUT_DIR={tmp_path / 'outputs'}\n"
         f"RESULTS_DIR={tmp_path / 'results'}\nENCODE_BATCH_SIZE=2\n"
     )
-    config = repo / "configs" / "baseline.yaml"
+    config = repo / "configs" / "0_baseline_lyric.yaml"
     monkeypatch.setattr(
         module, "load_settings", partial(load_settings, env_path=env_path)
     )

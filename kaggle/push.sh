@@ -17,7 +17,7 @@ if [[ -z $(git branch -r --contains "$commit") ]]; then
   echo "Push $commit to GitHub first." >&2; exit 1
 fi
 
-slug=lyrics-embedding-${run//_/-}
+slug=lyrics-embedding-${run//[_+]/-}
 mkdir -p kaggle/build
 sed -e "s|__RUN__|$run|" -e "s|__COMMIT__|$commit|" \
   -e "s|__REPO_URL__|$(git remote get-url origin)|" \

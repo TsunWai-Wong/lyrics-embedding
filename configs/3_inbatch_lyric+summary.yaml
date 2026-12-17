@@ -1,4 +1,4 @@
-name: exp04_both_pairs
+name: 3_inbatch_lyric+summary
 data:
   document_text: both
   use_variants: true
@@ -23,9 +23,11 @@ train:
   checkpoint_every_steps: 37
   seed: 0
 pairs:
-  weight: 0.5
+  weight: 0.0
   target_temperature: 0.15
   score_weights: {semantic: 1.0, emotional: 1.0, thematic: 1.0}
 eval:
   max_k: 30
-quantize: null
+quantize:
+  model_variants: [fp32, fp16, int8]
+  vector_formats: [fp32, int8, binary]
