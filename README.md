@@ -114,10 +114,12 @@ kaggle/pull.sh 1_inbatch_lyric                                                 #
 
 Kaggle names hold only letters, numbers and hyphens, so the kernel's name turns each `_` and `+` in the run's name into `-`.
 
-**Evaluation.** It scores the validation split unless it is given `--split test`. Score the test split only once, for the final model.
+**Evaluation.** It scores the validation split unless it is given `--split test`. Score the test split only once, for the final model. On Kaggle, `test` scores the model an earlier Kaggle run trained, such as run 3's from its old kernel name, and writes `results/<run>/metrics_test.json`. `pull.sh` doesn't fetch it: download the kernel's output and copy that file home.
 
 ```bash
 uv run python -m lyrics_embedding.evaluate --config configs/1_inbatch_lyric.yaml
+kaggle/push.sh 3_inbatch_lyric+summary test lyrics-embedding-exp03-both         # test split, on a T4
+uv run kaggle kernels output <kaggle-user>/lyrics-embedding-3-inbatch-lyric-summary-test -p kaggle/build/output/3_inbatch_lyric+summary-test
 ```
 
 **Quantization.** It writes the fp32, fp16 and int8 variants of a run's model to `outputs/<run>/<variant>/` and prints each one's size. Kaggle runs it after evaluation.
