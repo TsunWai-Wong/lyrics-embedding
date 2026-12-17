@@ -345,6 +345,12 @@ What vLLM's support for EmbeddingGemma 2 means for this project:
 - **The model expects a text prefix, and vLLM doesn't add it.** EmbeddingGemma 2 was trained with a short prefix on every text: `task: search result | query: ` before a query, and `title: <title> | text: ` before a document, with `none` when there is no title. The client must send them. Training, `evaluate.py` and `client.py` must use the same prefixes, which is why they live in the config. Putting the song's title in place of `none` is an experiment worth trying.
 - **vLLM tested this model on an A100 and an H200, not a T4.** The first serving run on Kaggle found that fp32 doesn't fit on the T4, so it serves fp16.
 
+What the T4 run found, compared with `benchmark.py`'s transformers numbers on the same GPU:
+
+- **Quality held.** vLLM in fp16 scores MRR 0.490 on the validation split, with no NaN vectors. That matches transformers in fp16 (0.490) and fp32 (0.489).
+- **One request is 4 times faster.** vLLM's p50 is 12 ms with one request at a time, HTTP included. transformers takes 48 ms in fp32 and 56 ms in fp16. For a request of a few dozen tokens, the time goes to launching GPU kernels, not to the math. Most likely vLLM saves it by replaying each forward pass as a recorded CUDA graph.
+- **Throughput peaks at about 217 requests per second with 8 at once.** Past that, requests only queue: p95 grows from 40 ms at 8 to 141 ms at 16 and 903 ms at 64. The load test shares the machine's CPUs with the server, so part of that limit may be the test itself.
+
 vLLM needs an NVIDIA GPU, so it won't run on the Mac. Test it on Kaggle with `kaggle/push.sh <run> serve`, which serves a model trained by an earlier run, without training it again (see [kaggle/](#kaggle)). The run syncs the serving environment and starts `serve.sh` in the background. It waits for `/health`, runs `client.py` and then `load_test.py` against localhost, then stops the server, even if a step fails. vLLM gets half the T4's memory (`--gpu-memory-utilization 0.5`), so the reference model in `client.py` fits beside it. If vLLM gives trouble, Hugging Face's Text Embeddings Inference is an alternative built only for embeddings.
 
 ### tests/

@@ -1,6 +1,6 @@
 # lyrics-embedding
 
-This project finetunes Google's [EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2) with LoRA so that a playlist request in plain words, such as `受咗傷都要跑完比賽 熱血 堅持 練跑前熱身`, finds the right song by its lyrics. It trains on Kaggle's free T4 GPU, and is tested and charted on a Mac. The chosen model, `3_inbatch_lyric+summary`, is also quantized and benchmarked. Serving with vLLM comes next.
+This project finetunes Google's [EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2) with LoRA so that a playlist request in plain words, such as `受咗傷都要跑完比賽 熱血 堅持 練跑前熱身`, finds the right song by its lyrics. It trains on Kaggle's free T4 GPU, and is tested and charted on a Mac. The chosen model, `3_inbatch_lyric+summary`, is also quantized, benchmarked, and served with vLLM in fp16 on the T4.
 
 The design and every decision behind it are in [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md).
 
@@ -46,6 +46,34 @@ The stored song vectors were also shrunk, with the fp32 model:
 | fp32 | 10.9 MB | 0.489 |
 | int8 | 2.7 MB | 0.490 |
 | binary | 0.34 MB | 0.467 |
+
+### Serving
+
+vLLM serves `3_inbatch_lyric+summary` in fp16 on the T4, through its `/v1/embeddings` endpoint. fp32 doesn't fit: vLLM's attention needs more GPU shared memory than the T4 has. The served model is scored on the validation split with the evaluation code. It is compared here with the transformers benchmark above. Request latency is the time to encode one request, sent on its own. For vLLM, that includes an HTTP round trip on the same machine.
+
+| Server | Format | MRR | NaN vectors | Request latency (p50) | Request latency (p95) |
+|---|---|---|---|---|---|
+| transformers | fp32 | 0.489 | 0 | 48 ms | 54 ms |
+| transformers | fp16 | 0.490 | 0 | 56 ms | 60 ms |
+| vLLM | fp16 | 0.490 | 0 | 12 ms | 14 ms |
+
+vLLM keeps fp16's quality, with no NaN vectors, and answers one request 4 times faster than transformers, even with HTTP on top. Most likely this is because it replays each forward pass as a recorded CUDA graph, so a short request isn't held up by launching hundreds of GPU kernels one by one.
+
+To see how it holds up under load, 460 validation requests are sent at each level, with at most that many requests waiting for an answer at once:
+
+| Requests at once | Latency (p50) | Latency (p95) | Requests per second |
+|---|---|---|---|
+| 1 | 12 ms | 14 ms | 80 |
+| 2 | 19 ms | 21 ms | 104 |
+| 4 | 21 ms | 22 ms | 189 |
+| 8 | 32 ms | 40 ms | 217 |
+| 16 | 61 ms | 141 ms | 211 |
+| 32 | 139 ms | 436 ms | 169 |
+| 64 | 268 ms | 903 ms | 173 |
+
+Throughput peaks at about 217 requests per second with 8 at once. Past that, extra requests only wait in line: p95 latency grows from 40 ms at 8 to 903 ms at 64. The load test runs on the same machine as the server and shares its CPUs, so part of that limit may be the test itself.
+
+![p95 request latency against concurrent requests](results/figures/serving_latency.png)
 
 ## Setup
 
