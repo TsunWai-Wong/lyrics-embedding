@@ -137,6 +137,8 @@ def draw_loss(losses: dict[str, LossLog]) -> Figure:
 def draw_quality_vs_latency(tradeoffs: dict[str, dict[str, Tradeoff]]) -> Figure:
     """Draw validation MRR against request latency, one point per variant and one colour per run.
 
+    Both axes start at 0.
+
     Args:
         tradeoffs: For each run, each variant's p50 latency and MRR.
 
@@ -153,9 +155,15 @@ def draw_quality_vs_latency(tradeoffs: dict[str, dict[str, Tradeoff]]) -> Figure
             axes.annotate(
                 variant,
                 (point.request_ms, point.mrr),
-                xytext=(4, 4),
+                xytext=(-4, 4),
                 textcoords="offset points",
+                ha="right",
             )
+    # Count the origin as data, so both axes start at 0 with room above the points.
+    axes.update_datalim([(0, 0)])
+    axes.autoscale_view()
+    axes.set_xlim(left=0)
+    axes.set_ylim(bottom=0)
     axes.set(
         xlabel="p50 request latency (ms)",
         ylabel="MRR",

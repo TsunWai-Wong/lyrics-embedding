@@ -85,3 +85,5 @@ def test_draw_quality_vs_latency(run_dirs: list[Path]) -> None:
     points = np.asarray(axes.collections[0].get_offsets())
     assert points.tolist() == [[20.0, 0.4], [80.0, 0.38]]
     assert [text.get_text() for text in axes.texts] == ["fp32", "int8"]
+    assert axes.get_xlim()[0] == 0
+    assert axes.get_ylim()[0] == 0
