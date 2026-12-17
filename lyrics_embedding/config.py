@@ -87,11 +87,13 @@ class QuantizeSettings(_Section):
 
 
 class ServeSettings(_Section):
-    """The check that the served model's vectors match `evaluate.py`'s."""
+    """The served model's vector check and load test."""
 
     num_examples: int
     min_cosine: float
     timeout: float
+    concurrency_levels: list[int]
+    requests_per_level: int
 
 
 class Settings(BaseModel):

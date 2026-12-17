@@ -187,6 +187,19 @@ def store_vectors(
             return np.where(signs, 1, -1).astype(np.float32), index_bytes
 
 
+def compute_latency(seconds: list[float]) -> Latency:
+    """Return the p50 and p95 of request times, in milliseconds.
+
+    Args:
+        seconds: How long each request took, in seconds.
+
+    Returns:
+        The latency.
+    """
+    p50, p95 = np.percentile(seconds, [50, 95]) * 1000
+    return Latency(p50=float(p50), p95=float(p95))
+
+
 def main() -> None:
     """Benchmark a run and write `RESULTS_DIR/<name>/benchmark.json`."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -260,8 +273,7 @@ def _measure_latency(encode: Encode, requests: list[str], max_length: int) -> La
         start = time.perf_counter()
         encode([request], max_length)
         seconds.append(time.perf_counter() - start)
-    p50, p95 = np.percentile(seconds, [50, 95]) * 1000
-    return Latency(p50=float(p50), p95=float(p95))
+    return compute_latency(seconds)
 
 
 def _free_memory() -> None:

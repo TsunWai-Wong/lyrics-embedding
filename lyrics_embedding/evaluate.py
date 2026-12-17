@@ -110,6 +110,39 @@ def find_answers(songs: list[Song], examples: list[Example]) -> NDArray[np.intp]
     return np.array([rows[example.song_id] for example in examples])
 
 
+@dataclass(frozen=True)
+class SplitVectors:
+    """Every song's vector, a split's request vectors, and each request's song row."""
+
+    songs: NDArray[np.float32]
+    requests: NDArray[np.float32]
+    answers: NDArray[np.intp]
+
+
+def encode_split(
+    encode: Encode, settings: Settings, split: ScoredSplit
+) -> SplitVectors:
+    """Encode all songs, corpus included, and every request of a split.
+
+    Args:
+        encode: Turns texts into unit-length vectors.
+        settings: The run's settings.
+        split: The split whose requests are encoded.
+
+    Returns:
+        The vectors, ready for `rank_songs`.
+    """
+    songs = list(load_songs(settings).values())
+    examples = load_examples(settings, split)
+    return SplitVectors(
+        songs=encode_songs(encode, songs, settings.model.document_max_length),
+        requests=encode(
+            [example.request for example in examples], settings.model.query_max_length
+        ),
+        answers=find_answers(songs, examples),
+    )
+
+
 def score_model(
     model: SentenceTransformer, settings: Settings, split: ScoredSplit
 ) -> Metrics:
@@ -123,14 +156,9 @@ def score_model(
     Returns:
         The split's metrics.
     """
-    songs = list(load_songs(settings).values())
-    examples = load_examples(settings, split)
     encode = partial(encode_texts, model, batch_size=settings.encode_batch_size)
-    song_vectors = encode_songs(encode, songs, settings.model.document_max_length)
-    request_vectors = encode(
-        [example.request for example in examples], settings.model.query_max_length
-    )
-    ranks = rank_songs(request_vectors, song_vectors, find_answers(songs, examples))
+    vectors = encode_split(encode, settings, split)
+    ranks = rank_songs(vectors.requests, vectors.songs, vectors.answers)
     return compute_metrics(ranks, settings.eval.max_k)
 
 

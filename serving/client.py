@@ -15,8 +15,31 @@ from lyrics_embedding.evaluate import Encode, encode_songs
 from lyrics_embedding.model import encode_texts, load_model
 
 
+def build_request(model: str, texts: list[str], max_length: int) -> dict[str, object]:
+    """Build a `/v1/embeddings` body that cuts texts as `encode_texts` does.
+
+    Args:
+        model: The served model's name.
+        texts: Texts that already have their prefix.
+        max_length: The most tokens read from each text; the end is cut.
+
+    Returns:
+        The JSON body.
+    """
+    return {
+        "model": model,
+        "input": texts,
+        "truncate_prompt_tokens": max_length,
+        "truncation_side": "right",
+    }
+
+
 def encode_served(
-    client: httpx.Client, model: str, texts: list[str], max_length: int
+    client: httpx.Client,
+    model: str,
+    texts: list[str],
+    max_length: int,
+    batch_size: int,
 ) -> NDArray[np.float32]:
     """Encode texts with the server's `/v1/embeddings` endpoint, as `encode_texts` does.
 
@@ -25,21 +48,19 @@ def encode_served(
         model: The served model's name.
         texts: Texts that already have their prefix.
         max_length: The most tokens read from each text; the end is cut.
+        batch_size: How many texts each request sends.
 
     Returns:
         One row per text, in the order of `texts`.
     """
-    response = client.post(
-        "/v1/embeddings",
-        json={
-            "model": model,
-            "input": texts,
-            "truncate_prompt_tokens": max_length,
-            "truncation_side": "right",
-        },
-    )
-    response.raise_for_status()
-    rows = [row["embedding"] for row in response.json()["data"]]
+    rows = []
+    for start in range(0, len(texts), batch_size):
+        batch = texts[start : start + batch_size]
+        response = client.post(
+            "/v1/embeddings", json=build_request(model, batch, max_length)
+        )
+        response.raise_for_status()
+        rows += [row["embedding"] for row in response.json()["data"]]
     return np.array(rows, dtype=np.float32)
 
 
@@ -102,7 +123,12 @@ def main() -> None:
     with httpx.Client(
         base_url=settings.server_url, timeout=settings.serve.timeout
     ) as client:
-        served = partial(encode_served, client, settings.name)
+        served = partial(
+            encode_served,
+            client,
+            settings.name,
+            batch_size=settings.encode_batch_size,
+        )
         check = check_server(settings, settings.serve, served, reference)
     print(f"The served vectors match: {check}")
 

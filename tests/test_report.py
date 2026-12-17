@@ -12,8 +12,10 @@ from lyrics_embedding.report import (
     draw_hit_at_k,
     draw_loss,
     draw_quality_vs_latency,
+    draw_serving_latency,
     load_hits,
     load_losses,
+    load_serving,
     load_tradeoffs,
 )
 
@@ -34,6 +36,11 @@ def run_dirs(tmp_path: Path) -> list[Path]:
         "int8": {"request_ms": {"p50": 80.0, "p95": 95.0}, "metrics": {"mrr": 0.38}},
     }
     (trained / "benchmark.json").write_text(json.dumps({"model_variants": variants}))
+    levels = {
+        "1": {"request_ms": {"p50": 20.0, "p95": 25.0}, "requests_per_second": 50.0},
+        "4": {"request_ms": {"p50": 30.0, "p95": 40.0}, "requests_per_second": 130.0},
+    }
+    (trained / "serving.json").write_text(json.dumps({"levels": levels}))
     empty.mkdir()
     return [base, trained, empty]
 
@@ -86,4 +93,19 @@ def test_draw_quality_vs_latency(run_dirs: list[Path]) -> None:
     assert points.tolist() == [[20.0, 0.4], [80.0, 0.38]]
     assert [text.get_text() for text in axes.texts] == ["fp32", "int8"]
     assert axes.get_xlim()[0] == 0
+    assert axes.get_ylim()[0] == 0
+
+
+def test_load_serving(run_dirs: list[Path]) -> None:
+    """p95 latency is read by int concurrency, and runs without serving.json skipped."""
+    assert load_serving(run_dirs) == {"trained": {1: 25.0, 4: 40.0}}
+
+
+def test_draw_serving_latency(run_dirs: list[Path]) -> None:
+    """The chart has one line per run, through each level's p95 latency."""
+    axes = draw_serving_latency(load_serving(run_dirs)).axes[0]
+    (line,) = axes.lines
+    assert line.get_label() == "trained"
+    assert np.asarray(line.get_xydata()).tolist() == [[1, 25.0], [4, 40.0]]
+    assert axes.get_xscale() == "log"
     assert axes.get_ylim()[0] == 0

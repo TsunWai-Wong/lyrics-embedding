@@ -55,6 +55,12 @@ def test_load_baseline(configs_dir: Path, env_path: Path) -> None:
     assert settings.quantize is None
 
 
+def test_load_every_config(configs_dir: Path, env_path: Path) -> None:
+    """Every config in `configs/` loads, and its name matches its file."""
+    for path in configs_dir.glob("*.yaml"):
+        assert load_settings(path, env_path).name == path.stem
+
+
 @pytest.mark.parametrize("section", [None, "train"])
 def test_rejects_unknown_key(
     configs_dir: Path, tmp_path: Path, env_path: Path, section: str | None

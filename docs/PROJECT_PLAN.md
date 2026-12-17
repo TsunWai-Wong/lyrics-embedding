@@ -256,11 +256,12 @@ This folder runs the stages on Kaggle's free GPU from your terminal, with the Ka
   2. It installs uv and runs `uv sync --frozen`. This downloads Python 3.14 and the exact packages in `uv.lock`, instead of using the ones Kaggle preinstalls, so the run matches your Mac. It stops if `torch.cuda.is_available()` is false.
   3. It runs train → evaluate → quantize → benchmark for one config, scoring the validation split. Quantize and benchmark skip a config whose `quantize` is `null`.
   4. It writes into `/kaggle/working/`, using the same `outputs/` and `results/` layout as the repo.
-  5. In serve mode, it skips steps 3 and 4. It links the attached kernel's `merged/` folder as the run's merged model, then serves it and runs `client.py` (see [serving/](#serving)).
+  5. In serve mode, it skips steps 3 and 4. It links the attached kernel's `merged/` folder as the run's merged model, then serves it and runs `client.py` and `load_test.py` (see [serving/](#serving)). Only `results/<run>/serving.json` is saved.
 - **push.sh `<run>` [serve [`<kernel>`]]**: writes the config name and the current git commit into `run_template.py`, saves the result as `kaggle/build/run.py`, and pushes it. A pushed script can't take command-line arguments, which is why this step exists. Commit and push to GitHub first: it stops if you haven't.
   - Each config gets its own kernel, such as `lyrics-embedding-1-inbatch-lyric`. Kaggle ids hold only letters, numbers and hyphens, so each `_` and `+` becomes `-`. `kaggle kernels output` only downloads a kernel's latest version, so with one shared kernel, pushing run 2 would hide run 1's files.
   - `serve` pushes a separate kernel, `<kernel id>-serve`, and attaches the output of the training kernel `<kernel>` with `kernel_sources`. `<kernel>` defaults to the run's own training kernel. Runs trained before the rename need their old kernel name, such as `lyrics-embedding-exp03-both` for `3_inbatch_lyric+summary`.
-- **pull.sh `<run>`**: downloads the finished run's files and replaces `outputs/<run>/` and `results/<run>/` with them. The Kaggle log stays in `kaggle/build/output/<run>/`.
+- **pull.sh `<run>` [serve]**: downloads the finished run's files and replaces `outputs/<run>/` and `results/<run>/` with them. The Kaggle log stays in `kaggle/build/output/<run>/`.
+  - `serve` downloads the run's serve kernel instead, and copies only its `serving.json` into `results/<run>/`. The training run's `metrics.json` and `benchmark.json` stay. Its log stays in `kaggle/build/output/<run>-serve/`.
 
 ```json
 {
@@ -286,11 +287,12 @@ uv run kaggle kernels status <user>/lyrics-embedding-1-inbatch-lyric  # running,
 kaggle/pull.sh 1_inbatch_lyric                                        # bring the results home
 ```
 
-A serving check writes no files, so read its log instead of pulling it:
+A serving run is the same three commands with `serve`:
 
 ```bash
 kaggle/push.sh 3_inbatch_lyric+summary serve lyrics-embedding-exp03-both
-uv run kaggle kernels logs <user>/lyrics-embedding-3-inbatch-lyric-summary-serve
+uv run kaggle kernels status <user>/lyrics-embedding-3-inbatch-lyric-summary-serve
+kaggle/pull.sh 3_inbatch_lyric+summary serve                         # bring serving.json home
 ```
 
 Kaggle notes:
@@ -327,7 +329,13 @@ This folder serves the finetuned model through vLLM's OpenAI-compatible `/v1/emb
   - It sends the first `serve.num_examples` validation requests and their songs, with the config's prefixes. With `document_text: both`, it sends each song's lyric and summary and adds the two vectors, as `evaluate.py` does. This catches tokenizer, prefix, pooling or normalization mismatches.
   - Each request asks vLLM to cut texts at the config's max lengths from the end, as sentence-transformers does (`truncation_side: right`). Real runs set limits that cut nothing.
   - It encodes the same texts with the merged model, as `evaluate.py` does. It fails on any NaN vector, or when a cosine similarity is below `serve.min_cosine`. `serve.timeout` is how long one request may take.
-- **load_test.py**: sends requests at rising concurrency. It writes p50 and p95 latency and requests per second to `results/<run>/serving.json`.
+  - It sends `ENCODE_BATCH_SIZE` texts in each request, so a long list of songs doesn't become one huge request.
+- **load_test.py**: `uv run python -m serving.load_test --config configs/<run>.yaml` measures the server's quality and speed, and writes `results/<run>/serving.json`. It runs in the main environment and needs `SERVER_URL` in `.env`.
+  - First, it scores the server on the whole validation split with the `evaluate.py` code: every song and every request is encoded by the server. It counts the song and request vectors that hold a NaN. This also warms the server up.
+  - Then, for each of `serve.concurrency_levels` (1, 2, 4, … 64), it sends `serve.requests_per_level` validation requests (460, each once), one request per POST, as search queries arrive. At most that many wait for an answer at once.
+  - Latency is timed from when a request is sent to its answer. Time spent waiting for a free slot isn't counted, so it shows the server's own queue. Requests per second is the level's requests divided by its total time.
+  - `serving.json` holds the config, the git commit, `nan_vectors`, `metrics` (hit@k, MRR and nDCG), and for each level `request_ms` (p50 and p95) and `requests_per_second`.
+  - The latency includes HTTP on localhost, which `benchmark.py`'s in-process timing doesn't.
 
 What vLLM's support for EmbeddingGemma 2 means for this project:
 
@@ -337,7 +345,7 @@ What vLLM's support for EmbeddingGemma 2 means for this project:
 - **The model expects a text prefix, and vLLM doesn't add it.** EmbeddingGemma 2 was trained with a short prefix on every text: `task: search result | query: ` before a query, and `title: <title> | text: ` before a document, with `none` when there is no title. The client must send them. Training, `evaluate.py` and `client.py` must use the same prefixes, which is why they live in the config. Putting the song's title in place of `none` is an experiment worth trying.
 - **vLLM tested this model on an A100 and an H200, not a T4.** The first serving run on Kaggle found that fp32 doesn't fit on the T4, so it serves fp16.
 
-vLLM needs an NVIDIA GPU, so it won't run on the Mac. Test it on Kaggle with `kaggle/push.sh <run> serve`, which serves a model trained by an earlier run, without training it again (see [kaggle/](#kaggle)). The run syncs the serving environment and starts `serve.sh` in the background. It waits for `/health`, runs `client.py` against localhost, then stops the server, even if the check fails. vLLM gets half the T4's memory (`--gpu-memory-utilization 0.5`), so the reference model in `client.py` fits beside it. If vLLM gives trouble, Hugging Face's Text Embeddings Inference is an alternative built only for embeddings.
+vLLM needs an NVIDIA GPU, so it won't run on the Mac. Test it on Kaggle with `kaggle/push.sh <run> serve`, which serves a model trained by an earlier run, without training it again (see [kaggle/](#kaggle)). The run syncs the serving environment and starts `serve.sh` in the background. It waits for `/health`, runs `client.py` and then `load_test.py` against localhost, then stops the server, even if a step fails. vLLM gets half the T4's memory (`--gpu-memory-utilization 0.5`), so the reference model in `client.py` fits beside it. If vLLM gives trouble, Hugging Face's Text Embeddings Inference is an alternative built only for embeddings.
 
 ### tests/
 
@@ -358,7 +366,7 @@ This folder is committed. It holds small files only, which makes it the history 
 - `results/<run>/metrics.json`: the config, the git commit, the split that was scored and the quality metrics.
 - `results/<run>/benchmark.json`: speed, memory, size and quality for each variant.
 - `results/<run>/train_log.csv`: training and validation loss per step.
-- `results/<run>/serving.json`: latency and requests per second for each concurrency level.
+- `results/<run>/serving.json`: the served model's validation quality and NaN count, and its latency and requests per second at each concurrency level.
 - `results/figures/`: the charts from `report.py`.
 
 ## Number formats
@@ -500,7 +508,7 @@ Four charts worth having:
 3. Quality vs latency, one point per quantized variant. This is the quantization tradeoff in one picture.
    - Validation MRR against p50 request latency. MRR needs no k to be picked.
    - Data: `benchmark.json`. File: `figures/quality_vs_latency.png`.
-4. Serving: p95 latency as concurrent requests increase.
+4. Serving: p95 latency as concurrent requests increase, one line per served run. The concurrency axis doubles at each step.
    - Data: `serving.json`. File: `figures/serving_latency.png`.
 
 ## Build order

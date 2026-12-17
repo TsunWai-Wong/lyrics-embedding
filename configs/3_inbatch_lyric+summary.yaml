@@ -35,3 +35,5 @@ serve:
   num_examples: 8
   min_cosine: 0.999
   timeout: 60.0
+  concurrency_levels: [1, 2, 4, 8, 16, 32, 64]
+  requests_per_level: 460

@@ -33,7 +33,8 @@ def main(
 
     `train` trains, evaluates, quantizes and benchmarks, and writes `outputs/`
     and `results/` to `working_dir`. `serve` serves the merged model of an
-    attached training run and checks its vectors with `serving/client.py`.
+    attached training run, checks its vectors with `serving/client.py`, and
+    load-tests it with `serving/load_test.py`, which writes `results/`.
 
     Args:
         run: The config's name, as in `configs/<run>.yaml`.
@@ -82,9 +83,12 @@ def main(
         _run_command([*uv, "sync", "--frozen", "--project", "serving"], repo_dir)
         serve = ["serving/serve.sh", run]
         serve += ["--gpu-memory-utilization", str(gpu_memory_utilization)]
-        client = [*python, "-m", "serving.client", "--config", config]
+        checks = [
+            [*python, "-m", f"serving.{script}", "--config", config]
+            for script in ["client", "load_test"]
+        ]
         _check_server(
-            serve, client, repo_dir, server_url, startup_timeout, poll_interval
+            serve, checks, repo_dir, server_url, startup_timeout, poll_interval
         )
         return
 
@@ -97,19 +101,20 @@ def main(
 
 def _check_server(
     serve: list[str],
-    client: list[str],
+    checks: list[list[str]],
     repo_dir: Path,
     server_url: str,
     startup_timeout: float,
     poll_interval: float,
 ) -> None:
-    """Start the server, run the client once it is up, and always stop the server."""
+    """Start the server, run each check in turn once it is up, and always stop the server."""
     print("$", " ".join(serve), flush=True)
     # Its own process group, so stopping it also stops vLLM's worker processes.
     server = subprocess.Popen(serve, cwd=repo_dir, start_new_session=True)
     try:
         _wait_for_server(server, f"{server_url}/health", startup_timeout, poll_interval)
-        _run_command(client, repo_dir)
+        for check in checks:
+            _run_command(check, repo_dir)
     finally:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(server.pid, signal.SIGTERM)

@@ -1,8 +1,12 @@
-"""Shared fixtures: smoke.yaml with a tiny random copy of its model."""
+"""Shared fixtures: smoke.yaml with a tiny random copy of its model, and a fake vLLM server."""
 
+import json
 import shutil
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
+import httpx
 import pytest
 import torch
 import yaml
@@ -10,6 +14,8 @@ from huggingface_hub import snapshot_download
 from transformers import AutoConfig, AutoModel
 
 from lyrics_embedding.config import Settings, load_settings
+from lyrics_embedding.evaluate import Encode
+from lyrics_embedding.model import encode_texts, load_model
 
 
 @pytest.fixture(scope="session")
@@ -83,3 +89,41 @@ def tiny_settings(repo: Path, tmp_path: Path, tiny_model: Path) -> Settings:
         update={"base": str(tiny_model), "dtype": "float32"}
     )
     return settings.model_copy(update={"model": model})
+
+
+@pytest.fixture
+def small_settings(tiny_settings: Settings, tmp_path: Path) -> Settings:
+    """Keep every 50th song of the data, so a whole validation split encodes in seconds."""
+    lines = (tiny_settings.data_dir / "combined.jsonl").read_text().splitlines()
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "combined.jsonl").write_text("\n".join(lines[::50]) + "\n")
+    return tiny_settings.model_copy(update={"data_dir": data_dir})
+
+
+@pytest.fixture
+def reference(tiny_settings: Settings) -> Encode:
+    """Encode texts with the tiny model, as `evaluate.py` does."""
+    model = load_model(tiny_settings)
+    return partial(encode_texts, model, batch_size=tiny_settings.encode_batch_size)
+
+
+@pytest.fixture
+def fake_server() -> Callable[[Encode], httpx.Client]:
+    """Return a maker of clients whose fake server answers `/v1/embeddings` with an encoder."""
+
+    def serve(encode: Encode) -> httpx.Client:
+        """Return a client whose fake server encodes the request's texts, cut as it asks."""
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            """Encode the request's texts."""
+            body = json.loads(request.content)
+            vectors = encode(body["input"], body["truncate_prompt_tokens"])
+            data = [{"embedding": vector.tolist()} for vector in vectors]
+            # json.dumps writes NaN, which vLLM's answer could hold.
+            return httpx.Response(200, content=json.dumps({"data": data}))
+
+        transport = httpx.MockTransport(answer)
+        return httpx.Client(transport=transport, base_url="http://vllm")
+
+    return serve

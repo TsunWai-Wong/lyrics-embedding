@@ -21,16 +21,6 @@ from lyrics_embedding.model import load_model, save_model
 from lyrics_embedding.quantize import quantize_model
 
 
-@pytest.fixture
-def small_settings(tiny_settings: Settings, tmp_path: Path) -> Settings:
-    """Keep every 50th song of the data, so a whole benchmark runs in seconds."""
-    lines = (tiny_settings.data_dir / "combined.jsonl").read_text().splitlines()
-    data_dir = tmp_path / "data"
-    data_dir.mkdir()
-    (data_dir / "combined.jsonl").write_text("\n".join(lines[::50]) + "\n")
-    return tiny_settings.model_copy(update={"data_dir": data_dir})
-
-
 def test_compare_vectors() -> None:
     """Vectors with a NaN are counted and left out of the cosines."""
     reference = np.eye(3, dtype=np.float32)
